@@ -1,3 +1,4 @@
+import { applySiblingOrderShift } from './genealogyRules';
 import {
   CSV_COLUMNS,
   CsvColumnKey,
@@ -15,7 +16,7 @@ import {
  * - applySelectedDiff: dựng các hàng sẽ ghi theo ô người dùng giữ lại.
  */
 
-/** Cột so sánh được (23 cột trừ id — id là khóa, không sửa). */
+/** Cột so sánh được (26 cột trừ id — id là khóa, không sửa). */
 export const DIFF_COLUMNS: CsvColumnKey[] = CSV_COLUMNS.filter((c) => c !== 'id');
 
 /** Cột ưu tiên gắn cờ Lùi phiên bản (vẫn áp dụng cho mọi cột có lịch sử). */
@@ -236,7 +237,11 @@ export function applySelectedDiff(
     }
   }
 
-  const rowsToWrite = [...rowsById.values()];
+  // Chèn/dịch thứ tự anh chị em: thêm con Thứ N thì anh chị em cũ >= N
+  // tự +1, sửa thu_tu/xoá người cũng dịch/đóng hở — các hàng bị dịch
+  // được thêm vào kế hoạch ghi để ghi nhật ký thu_tu như hàng sửa tay.
+  const shifted = applySiblingOrderShift(current, [...rowsById.values()], deleteIds);
+  const rowsToWrite = shifted.changedRows;
   const expectedVersions = new Map<string, number | null>();
   for (const row of rowsToWrite) {
     const cur = currentById.get(row.id);

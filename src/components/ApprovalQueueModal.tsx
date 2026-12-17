@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
   Clock,
   KeyRound,
   Lock,
+  Trash2,
   ShieldCheck,
   X,
   XCircle,
@@ -14,25 +15,35 @@ import {
   CsvColumnKey,
   FIELD_LABELS,
   Member,
+  MemberMedia,
   PendingRequest,
   REQUEST_TYPE_LABELS,
 } from '../types/genealogy';
 import { disputesForMember } from '../utils/confirmation';
+import type { DoiMatKhauTarget } from '../utils/matKhau';
+import { DoiMatKhauForm } from './DoiMatKhauForm';
 
 interface ApprovalQueueModalProps {
   open: boolean;
   members: Member[];
   requests: PendingRequest[];
   settings: AppSettings;
+  /** Lệnh 031: ảnh mộ / ảnh đại diện Thành viên đề xuất xóa, chờ Admin duyệt. */
+  anhChoXoa?: MemberMedia[];
+  onDuyetXoaAnh?: (item: MemberMedia) => Promise<void>;
+  onGiuAnh?: (item: MemberMedia) => Promise<void>;
   onApprove: (
     req: PendingRequest,
     conflictResolutions: Record<string, 'keep_current' | 'use_new'>,
     opts?: { disputeReason?: string },
   ) => Promise<void>;
   onReject: (req: PendingRequest) => Promise<void>;
-  onUpdatePasswords: (newAdminPass: string) => Promise<void>;
+  /** Lệnh 024: đổi mật khẩu Admin hoặc Thành viên, phải kèm mật khẩu Admin hiện tại. */
+  onChangePassword: (target: DoiMatKhauTarget, currentAdminPassword: string, newPassword: string) => Promise<void>;
   /** Bản Nâng cấp: cài đặt nhắc giỗ qua email. */
   onUpdateReminderSettings?: (email: string, daysBefore: number, printText?: { ten_ho: string; cau_doi_trai: string; cau_doi_phai: string }) => Promise<void>;
+  /** 16/12/2026: nút Đổi mật khẩu riêng của Admin mở thẳng tab PASSWORDS. */
+  initialTab?: 'PENDING' | 'HISTORY' | 'PASSWORDS';
   onClose: () => void;
 }
 
@@ -41,13 +52,20 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
   members,
   requests,
   settings,
+  anhChoXoa = [],
+  onDuyetXoaAnh,
+  onGiuAnh,
   onApprove,
   onReject,
-  onUpdatePasswords,
+  onChangePassword,
   onUpdateReminderSettings,
+  initialTab = 'PENDING',
   onClose,
 }) => {
   const [tab, setTab] = useState<'PENDING' | 'HISTORY' | 'PASSWORDS'>('PENDING');
+  useEffect(() => {
+    if (open) setTab(initialTab);
+  }, [open, initialTab]);
   // Map of req_id -> { field -> 'keep_current' | 'use_new' }
   const [resolutions, setResolutions] = useState<
     Record<string, Record<string, 'keep_current' | 'use_new'>>
@@ -57,10 +75,21 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
   const [disputeReasons, setDisputeReasons] = useState<Record<string, string>>({});
   const [disputeChoices, setDisputeChoices] = useState<Record<string, string>>({});
   const [approveError, setApproveError] = useState('');
+  // Ô tranh chấp / lý do / thẻ đề xuất đang được chỉ tới khi bấm nút duyệt
+  // còn mờ (chưa đủ điều kiện): cuộn tới đó + viền sáng để Admin thấy ngay.
+  const [disputeHighlight, setDisputeHighlight] = useState('');
+
+  const scrollToDisputeTarget = (elementId: string, highlightKey: string) => {
+    setDisputeHighlight(highlightKey);
+    const el = document.getElementById(elementId);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (el instanceof HTMLTextAreaElement) {
+      window.setTimeout(() => el.focus({ preventScroll: true }), 350);
+    }
+  };
 
   // Password form state
-  const [adminPass, setAdminPass] = useState('');
-  const [passMsg, setPassMsg] = useState('');
   // Nhắc giỗ qua email (bản Nâng cấp)
   const [reminderEmail, setReminderEmail] = useState(settings.reminder_email ?? '');
   const [reminderDays, setReminderDays] = useState(settings.reminder_days_before ?? 3);
@@ -109,18 +138,6 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
     }));
   };
 
-  const handleSavePasswords = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPassMsg('');
-    try {
-      await onUpdatePasswords(adminPass);
-      setAdminPass('');
-      setPassMsg('✅ Đã đổi mật khẩu Admin thành công!');
-    } catch (err: any) {
-      setPassMsg(`❌ ${err?.message || 'Lỗi cập nhật mật khẩu'}`);
-    }
-  };
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-6 backdrop-blur-[1px]">
       <div className="bg-[#fdfaf3] w-full max-w-4xl max-h-[92vh] rounded-2xl shadow-2xl border border-amber-900/20 flex flex-col overflow-hidden">
@@ -140,7 +157,7 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/15 hover:bg-white/25 cursor-pointer touch-manipulation"
           >
             <X className="w-5 h-5" />
           </button>
@@ -151,18 +168,18 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
           <button
             type="button"
             onClick={() => setTab('PENDING')}
-            className={`px-3.5 py-1.5 rounded-lg font-bold transition cursor-pointer ${
+            className={`px-3.5 py-2.5 min-h-[44px] rounded-lg font-bold transition cursor-pointer touch-manipulation ${
               tab === 'PENDING'
                 ? 'bg-red-800 text-white'
                 : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
             }`}
           >
-            ⏳ Chờ phê duyệt ({pendingList.length})
+            ⏳ Chờ phê duyệt ({pendingList.length + anhChoXoa.length})
           </button>
           <button
             type="button"
             onClick={() => setTab('HISTORY')}
-            className={`px-3.5 py-1.5 rounded-lg font-bold transition cursor-pointer ${
+            className={`px-3.5 py-2.5 min-h-[44px] rounded-lg font-bold transition cursor-pointer touch-manipulation ${
               tab === 'HISTORY'
                 ? 'bg-red-800 text-white'
                 : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
@@ -173,12 +190,11 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
           <button
             type="button"
             onClick={() => {
-              setAdminPass('');
               setReminderEmail(settings.reminder_email ?? '');
               setReminderDays(settings.reminder_days_before ?? 3);
               setTab('PASSWORDS');
             }}
-            className={`px-3.5 py-1.5 rounded-lg font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
+            className={`px-3.5 py-2.5 min-h-[44px] rounded-lg font-bold inline-flex items-center gap-1.5 transition cursor-pointer touch-manipulation ${
               tab === 'PASSWORDS'
                 ? 'bg-amber-700 text-white'
                 : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
@@ -189,7 +205,7 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] p-4 sm:p-5 space-y-4">
           {tab === 'PENDING' && (
             <>
               {approveError && (
@@ -197,10 +213,68 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
                   {approveError}
                 </div>
               )}
-              {pendingList.length === 0 ? (
-                <div className="text-center py-14 text-stone-500 text-sm">
-                  Hiện không có đề xuất nào đang chờ phê duyệt.
+              {anhChoXoa.length > 0 && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2" data-anh-cho-xoa="true">
+                  <div className="font-bold text-sm text-amber-950 flex items-center gap-1.5">
+                    <Trash2 className="w-4 h-4" /> Ảnh chờ duyệt xóa ({anhChoXoa.length})
+                  </div>
+                  {anhChoXoa.map((item) => {
+                    const nguoi = byId.get(item.member_id);
+                    const loai = item.kind === 'avatar' ? 'Ảnh đại diện' : item.caption || 'Ảnh mộ';
+                    const busy = processingId === `xoa-${item.id}`;
+                    const lam = async (fn?: (it: MemberMedia) => Promise<void>) => {
+                      if (!fn) return;
+                      setProcessingId(`xoa-${item.id}`);
+                      setApproveError('');
+                      try {
+                        await fn(item);
+                      } catch (err) {
+                        setApproveError(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setProcessingId(null);
+                      }
+                    };
+                    return (
+                      <div key={item.id} className="flex items-center gap-3 rounded-lg bg-white border border-amber-200 p-2">
+                        <a href={item.url} target="_blank" rel="noopener noreferrer" className="shrink-0" title="Xem ảnh lớn">
+                          <img src={item.url} alt={loai} className="w-16 h-16 object-cover rounded-md border border-stone-300" />
+                        </a>
+                        <div className="min-w-0 flex-1 text-xs text-stone-700">
+                          <div className="font-bold text-stone-900 text-sm truncate">{loai} — {nguoi?.ho_ten ?? 'Không rõ người'}</div>
+                          <div>
+                            Đề xuất bởi {item.xoa_de_xuat_boi}
+                            {item.xoa_de_xuat_luc ? ` lúc ${new Date(item.xoa_de_xuat_luc).toLocaleString('vi-VN')}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex flex-col gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => lam(onDuyetXoaAnh)}
+                            className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                          >
+                            Duyệt xóa
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => lam(onGiuAnh)}
+                            className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 disabled:opacity-50 text-xs font-bold cursor-pointer"
+                          >
+                            Giữ ảnh
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
+              )}
+              {pendingList.length === 0 ? (
+                anhChoXoa.length > 0 ? null : (
+                  <div className="text-center py-14 text-stone-500 text-sm">
+                    Hiện không có đề xuất nào đang chờ phê duyệt.
+                  </div>
+                )
               ) : (
                 pendingList.map((req, index) => {
                   const target = byId.get(req.target_id);
@@ -215,19 +289,33 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
                   const isDisputed = disputeCells.length > 0;
                   const disputeReason = disputeReasons[req.target_id] ?? '';
                   // Giá trị thắng Admin đã chọn cho từng ô tranh chấp; duyệt
-                  // đề xuất này chỉ hợp lệ nếu giá trị của nó khớp lựa chọn.
-                  const disputeChoiceMismatch = disputeCells.some((cell) => {
+                  // đề xuất này chỉ hợp lệ nếu chọn ĐỦ mọi ô tranh chấp,
+                  // giá trị đã chọn đều thuộc đề xuất này (không trộn giá
+                  // trị của 2 đề xuất), và đã ghi lý do phân xử.
+                  const fieldLabel = (f: string) => FIELD_LABELS[f as CsvColumnKey] || f;
+                  const missingDisputeCells = disputeCells.filter(
+                    (cell) => disputeChoices[`${req.target_id}|${cell.field}`] === undefined,
+                  );
+                  const mismatchDisputeCells = disputeCells.filter((cell) => {
                     const chosen = disputeChoices[`${req.target_id}|${cell.field}`];
                     if (chosen === undefined) return false;
-                    return String(req.changes[cell.field]?.new ?? '').trim() !== chosen;
+                    const delta = req.changes[cell.field];
+                    const reqValue = delta ? String(delta.new ?? '').trim() : null;
+                    return reqValue !== chosen;
                   });
+                  const disputeChoiceMismatch = mismatchDisputeCells.length > 0;
+                  const missingDisputeReason = isDisputed && !disputeReason.trim();
+                  const disputeBlocked =
+                    isDisputed &&
+                    (missingDisputeCells.length > 0 || disputeChoiceMismatch || missingDisputeReason);
 
                   return (
                     <div
                       key={req.req_id}
+                      id={`approval-req-${req.req_id}`}
                       className={`rounded-xl border-2 bg-white shadow-2xs overflow-hidden ${
                         isLockedByEarlierSameTarget ? 'border-stone-300 opacity-85' : 'border-red-200'
-                      }`}
+                      } ${disputeHighlight === `req|${req.req_id}` ? 'ring-4 ring-amber-400' : ''}`}
                     >
                       {/* Request Header */}
                       <div className="px-4 py-3 bg-stone-50 border-b border-stone-200 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -282,11 +370,19 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
                       {isDisputed && (
                         <div className="px-4 py-3 bg-rose-50 border-b border-rose-200 text-xs space-y-2">
                           <div className="font-bold text-rose-900">
-                            ⚖️ Tranh chấp thông tin — chọn một giá trị + ghi lý do mới duyệt được
-                            (lý do ghi vào nhật ký sửa)
+                            ⚖️ Tranh chấp thông tin — chọn đủ một giá trị cho từng ô + ghi lý
+                            do mới duyệt được (lý do ghi vào nhật ký sửa)
                           </div>
                           {disputeCells.map((cell) => (
-                            <div key={cell.field} className="space-y-1">
+                            <div
+                              key={cell.field}
+                              id={`dispute-${req.req_id}-${cell.field}`}
+                              className={`space-y-1 rounded-xl ${
+                                disputeHighlight === `${req.req_id}|${cell.field}`
+                                  ? 'ring-4 ring-amber-400 bg-amber-50 p-2'
+                                  : ''
+                              }`}
+                            >
                               <div className="font-semibold text-stone-800">
                                 Ô {FIELD_LABELS[cell.field as CsvColumnKey] || cell.field}:
                               </div>
@@ -296,19 +392,24 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
                                 return (
                                   <label
                                     key={`${v.reqId}-${v.value}`}
-                                    className="flex items-start gap-2 rounded-lg bg-white border border-rose-200 px-2.5 py-1.5 cursor-pointer"
+                                    className={`flex min-h-[52px] items-center gap-3 rounded-xl border-2 px-3.5 py-3 cursor-pointer touch-manipulation select-none active:scale-[0.99] transition ${
+                                      chosen
+                                        ? 'bg-rose-100 border-rose-700 shadow-sm'
+                                        : 'bg-white border-rose-200'
+                                    }`}
                                   >
                                     <input
                                       type="radio"
-                                      name={choiceKey}
+                                      name={`${req.req_id}|${choiceKey}`}
                                       checked={chosen}
-                                      onChange={() =>
+                                      onChange={() => {
+                                        setDisputeHighlight('');
                                         setDisputeChoices((prev) => ({
                                           ...prev,
                                           [choiceKey]: v.value,
-                                        }))
-                                      }
-                                      className="mt-0.5 accent-rose-800 cursor-pointer"
+                                        }));
+                                      }}
+                                      className="h-6 w-6 shrink-0 accent-rose-800 cursor-pointer"
                                     />
                                     <span>
                                       <strong>{v.value || '(Trống)'}</strong>{' '}
@@ -326,22 +427,28 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
                               Lý do phân xử (bắt buộc) *
                             </span>
                             <textarea
+                              id={`dispute-reason-${req.req_id}`}
                               rows={2}
                               value={disputeReason}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                setDisputeHighlight('');
                                 setDisputeReasons((prev) => ({
                                   ...prev,
                                   [req.target_id]: e.target.value,
-                                }))
-                              }
+                                }));
+                              }}
                               placeholder="VD: Đã đối chiếu bia mộ / hỏi cụ trưởng chi ngày… chọn giá trị này vì…"
-                              className="mt-1 w-full px-3 py-1.5 border border-rose-300 rounded-lg bg-white"
+                              className={`mt-1 w-full px-3 py-1.5 border border-rose-300 rounded-lg bg-white ${
+                                disputeHighlight === `${req.req_id}|reason` ? 'ring-4 ring-amber-400' : ''
+                              }`}
                             />
                           </label>
                           {disputeChoiceMismatch && (
                             <p className="font-semibold text-rose-800">
-                              Giá trị đã chọn không thuộc đề xuất này — hãy duyệt đề xuất mang giá
-                              trị đã chọn, hoặc từ chối đề xuất này.
+                              Ô {mismatchDisputeCells.map((c) => fieldLabel(c.field)).join(', ')}{' '}
+                              đang chọn giá trị của đề xuất khác, không thuộc đề xuất này —
+                              chọn lại giá trị của đề xuất này, hoặc Từ chối đề xuất này rồi
+                              duyệt đề xuất kia.
                             </p>
                           )}
                         </div>
@@ -426,7 +533,7 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
                                       onClick={() =>
                                         setFieldResolution(req.req_id, field, 'keep_current')
                                       }
-                                      className={`px-2.5 py-1 rounded-lg font-semibold text-[11px] border cursor-pointer ${
+                                      className={`min-h-[44px] px-3 py-2 rounded-lg font-semibold text-xs border cursor-pointer touch-manipulation ${
                                         chosen === 'keep_current'
                                           ? 'bg-stone-800 text-white border-stone-900'
                                           : 'bg-white text-stone-800 border-stone-300 hover:bg-stone-100'
@@ -439,7 +546,7 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
                                       onClick={() =>
                                         setFieldResolution(req.req_id, field, 'use_new')
                                       }
-                                      className={`px-2.5 py-1 rounded-lg font-semibold text-[11px] border cursor-pointer ${
+                                      className={`min-h-[44px] px-3 py-2 rounded-lg font-semibold text-xs border cursor-pointer touch-manipulation ${
                                         chosen === 'use_new'
                                           ? 'bg-emerald-700 text-white border-emerald-800'
                                           : 'bg-white text-emerald-900 border-emerald-300 hover:bg-emerald-50'
@@ -454,6 +561,37 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
                           })}
                         </div>
 
+                        {/* Vì sao nút duyệt còn mờ: liệt kê rõ còn thiếu gì */}
+                        {isDisputed && disputeBlocked && (
+                          <div className="mt-3 rounded-xl border border-amber-400 bg-amber-50 px-3 py-2.5 text-xs font-semibold text-amber-950 space-y-1">
+                            {missingDisputeCells.length > 0 && (
+                              <p>
+                                ⚠️ Còn thiếu chọn {missingDisputeCells.length} ô:{' '}
+                                {missingDisputeCells.map((c) => fieldLabel(c.field)).join(', ')}.
+                              </p>
+                            )}
+                            {disputeChoiceMismatch && (
+                              <p>
+                                ⚠️ Ô {mismatchDisputeCells.map((c) => fieldLabel(c.field)).join(', ')}{' '}
+                                đang chọn giá trị của đề xuất khác — chọn lại giá trị của đề xuất
+                                này, hoặc Từ chối đề xuất này rồi duyệt đề xuất kia.
+                              </p>
+                            )}
+                            {missingDisputeReason && (
+                              <p>⚠️ Còn thiếu lý do phân xử (ô “Lý do phân xử” ở trên).</p>
+                            )}
+                            <p className="font-normal">
+                              Bấm nút “Phê duyệt” bên dưới để nhảy tới ô còn thiếu đầu tiên.
+                            </p>
+                          </div>
+                        )}
+                        {isDisputed && !disputeBlocked && !isLockedByEarlierSameTarget && (
+                          <div className="mt-3 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2.5 text-xs font-semibold text-emerald-900">
+                            ✅ Đã chọn đủ các ô tranh chấp và có lý do phân xử — bấm “Phê duyệt
+                            &amp; Gộp trường” để duyệt.
+                          </div>
+                        )}
+
                         {/* Action Buttons */}
                         <div className="pt-3 flex justify-end gap-2">
                           <button
@@ -467,24 +605,53 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
                                 setProcessingId(null);
                               }
                             }}
-                            className="px-3.5 py-1.5 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-900 font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
+                            className="min-h-[48px] px-4 py-2.5 rounded-xl border border-rose-300 touch-manipulation bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-900 font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
                           >
                             <XCircle className="w-3.5 h-3.5" /> Từ chối
                           </button>
 
                           <button
                             type="button"
-                            disabled={
-                              isLockedByEarlierSameTarget ||
-                              processingId === req.req_id ||
-                              (isDisputed && (!disputeReason.trim() || disputeChoiceMismatch))
-                            }
+                            disabled={processingId === req.req_id}
+                            aria-disabled={isLockedByEarlierSameTarget || disputeBlocked || undefined}
                             title={
-                              isDisputed && !disputeReason.trim()
-                                ? 'Tranh chấp: cần ghi lý do phân xử trước khi duyệt'
-                                : undefined
+                              isLockedByEarlierSameTarget
+                                ? 'Đang khóa FIFO: xử lý đề xuất gửi trước cho cùng thành viên trước'
+                                : disputeBlocked
+                                  ? 'Chưa đủ điều kiện duyệt — bấm để nhảy tới ô còn thiếu'
+                                  : undefined
                             }
                             onClick={async () => {
+                              // Nút còn mờ vẫn bấm được: báo rõ còn thiếu gì
+                              // bằng cách cuộn tới ô thiếu đầu tiên.
+                              if (isLockedByEarlierSameTarget && firstReqIdForTarget) {
+                                scrollToDisputeTarget(
+                                  `approval-req-${firstReqIdForTarget}`,
+                                  `req|${firstReqIdForTarget}`,
+                                );
+                                return;
+                              }
+                              if (disputeBlocked) {
+                                const firstMissing = missingDisputeCells[0];
+                                const firstMismatch = mismatchDisputeCells[0];
+                                if (firstMissing) {
+                                  scrollToDisputeTarget(
+                                    `dispute-${req.req_id}-${firstMissing.field}`,
+                                    `${req.req_id}|${firstMissing.field}`,
+                                  );
+                                } else if (firstMismatch) {
+                                  scrollToDisputeTarget(
+                                    `dispute-${req.req_id}-${firstMismatch.field}`,
+                                    `${req.req_id}|${firstMismatch.field}`,
+                                  );
+                                } else {
+                                  scrollToDisputeTarget(
+                                    `dispute-reason-${req.req_id}`,
+                                    `${req.req_id}|reason`,
+                                  );
+                                }
+                                return;
+                              }
                               setProcessingId(req.req_id);
                               setApproveError('');
                               try {
@@ -497,7 +664,9 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
                                 setProcessingId(null);
                               }
                             }}
-                            className="px-4 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white font-bold text-xs inline-flex items-center gap-1 cursor-pointer shadow-2xs"
+                            className={`min-h-[48px] px-4 py-2.5 rounded-xl bg-emerald-700 touch-manipulation hover:bg-emerald-800 disabled:opacity-40 text-white font-bold text-xs inline-flex items-center gap-1 cursor-pointer shadow-2xs ${
+                              isLockedByEarlierSameTarget || disputeBlocked ? 'opacity-40' : ''
+                            }`}
                           >
                             <Check className="w-3.5 h-3.5" /> Phê duyệt & Gộp trường (Delta Merge)
                           </button>
@@ -551,40 +720,7 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
             </div>
           )}
 
-          {tab === 'PASSWORDS' && (
-            <form
-              onSubmit={handleSavePasswords}
-              className="max-w-md mx-auto bg-white rounded-xl border border-stone-200 p-5 space-y-4 text-xs"
-            >
-              <div className="font-bold text-sm text-red-900 flex items-center gap-2">
-                <KeyRound className="w-4 h-4" /> Đổi mật khẩu Admin
-              </div>
-              <p className="text-stone-600">
-                Đổi mật khẩu tài khoản Admin của chính bạn. Mật khẩu Thành viên do
-                quản trị đặt lại trong Supabase Dashboard.
-              </p>
-              <div>
-                <label className="block font-semibold text-stone-700 mb-1">
-                  Mật khẩu Admin mới (tối thiểu 6 ký tự)
-                </label>
-                <input
-                  type="password"
-                  value={adminPass}
-                  onChange={(e) => setAdminPass(e.target.value)}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono text-sm"
-                />
-              </div>
-
-              {passMsg && <div className="font-semibold text-stone-800">{passMsg}</div>}
-
-              <button
-                type="submit"
-                className="w-full py-2.5 rounded-xl bg-red-800 hover:bg-red-900 text-white font-bold cursor-pointer"
-              >
-                Đổi mật khẩu
-              </button>
-            </form>
-          )}
+          {tab === 'PASSWORDS' && <DoiMatKhauForm onChangePassword={onChangePassword} />}
 
           {tab === 'PASSWORDS' && onUpdateReminderSettings && (
             <form
@@ -601,7 +737,7 @@ export const ApprovalQueueModal: React.FC<ApprovalQueueModalProps> = ({
               className="max-w-md mx-auto bg-white rounded-xl border border-stone-200 p-5 space-y-4 text-xs"
             >
               <div className="font-bold text-sm text-red-900 flex items-center gap-2">
-                🔔 Nhắc giỗ qua email (bản Nâng cấp)
+                🔔 Nhắc giỗ qua email
               </div>
               <p className="text-stone-600">
                 Hệ thống tự kiểm tra mỗi ngày và gửi email nhắc trước ngày giỗ (âm lịch).

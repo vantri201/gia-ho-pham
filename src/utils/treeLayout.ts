@@ -1,5 +1,5 @@
 import { Member } from '../types/genealogy';
-import { computeEldestSonIds, getPersonSymbols } from './genealogyRules';
+import { compareSiblings, computeEldestSonIds, getPersonSymbols, isStandaloneDaughterInLaw } from './genealogyRules';
 
 export const CARD_WIDTH = 204;
 // Family card height is computed per card (see familyCardHeight): the header bar,
@@ -19,8 +19,8 @@ export const CARD_HEADER_H = 24; // top bar (py-1 + 10px text)
 export const NAME_LINE_H = 19; // 12px bold, leading 1.4 — roomy so Vietnamese tone marks (dấu) on capitals are never clipped
 export const LIFE_LINE_H = 14; // 10px life text (years)
 export const ROW_PAD_H = 6; // py-0.5 + spacing inside a row block
-export const WIFE_ROW_H = 35; // name 16 (11px, leading 1.4) + life 14 + pad 4 + border 1
-export const WIFE_ROW_COMPACT_H = 21; // edit mode with 3 wives: name only, no life line (21 = tên 15.4 + đệm 4 + dư dấu)
+export const WIFE_ROW_H = 39; // lệnh 023: tên 17 (11px, leading 1.45 + 1px) + năm 14 + đệm 4 + viền 1 + dư 3 cho dấu chồng (Ễ, Ỗ) — 35 cũ thiếu 2px nên iPhone cắt đầu dấu
+export const WIFE_ROW_COMPACT_H = 23; // edit mode with 3 wives: name only, no life line (23 = tên 17 + đệm 4 + dư 2 cho dấu chồng)
 export const EDIT_ROW_H = 22; // admin controls row at the card bottom (edit mode only)
 export const CARD_BOTTOM_PAD_H = 6;
 // Bản Nâng cấp: ảnh đại diện tròn trên ô cây. Ảnh nằm bên trái khối tên;
@@ -28,10 +28,48 @@ export const CARD_BOTTOM_PAD_H = 6;
 export const AVATAR_PRIMARY_PX = 30; // ảnh người chính (chồng/con gái)
 export const AVATAR_WIFE_PX = 24; // ảnh vợ trong ô gia đình
 
+/** Bề rộng dấu tích "Đã xác nhận" cạnh tên (w-3.5 = 14px + khoảng cách 4px). */
+export const XAC_NHAN_BADGE_PX = 18;
+
+const NAME_FONT = '"Be Vietnam Pro", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif';
+let nameCtx: CanvasRenderingContext2D | null | undefined;
+const nameEmCache = new Map<string, number>();
+
+/**
+ * Bề rộng tên tính theo em (chữ hoa đậm 700). Lệnh 023: đo thật bằng canvas
+ * với đúng phông đang hiển thị (iPhone/Android khác nhau), cộng 4% biên an
+ * toàn. Không có trình duyệt (test, in ấn chạy node) thì ước lượng 0,74em/ký tự
+ * — rộng hơn 0,64 cũ, vì 0,64 làm tên dài tràn xuống dưới dấu tích và chip Giỗ.
+ * Chỉ ghi nhớ kết quả khi phông Be Vietnam Pro đã tải xong.
+ */
+export function nameWidthEm(name: string): number {
+  const key = (name || '').trim();
+  const cached = nameEmCache.get(key);
+  if (cached) return cached;
+  let em = Math.max(1, key.length) * 0.74;
+  let fontReady = false;
+  try {
+    if (nameCtx === undefined) {
+      nameCtx = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
+    }
+    if (nameCtx && key) {
+      nameCtx.font = `700 100px ${NAME_FONT}`;
+      const w = nameCtx.measureText(key).width;
+      if (w > 0) em = (w / 100) * 1.04;
+      fontReady = Boolean(document.fonts?.check?.('700 100px "Be Vietnam Pro"', key));
+    }
+  } catch {
+    /* giữ ước lượng */
+  }
+  if (fontReady) nameEmCache.set(key, em);
+  return Math.max(0.5, em);
+}
+
 /**
  * Chuẩn anh chốt 11/12: TÊN KHÔNG XUỐNG DÒNG — tên luôn 1 dòng, chữ tự thu
- * nhỏ vừa bề rộng còn lại (không cắt "...", không wrap). Ước lượng bề rộng
- * ký tự hoa đậm Be Vietnam Pro ≈ 0,64em, cộng biên an toàn cho dấu.
+ * nhỏ vừa bề rộng còn lại (không wrap). availPx đã trừ dấu tích xác nhận
+ * (XAC_NHAN_BADGE_PX) nếu có. Tên quá dài ở cỡ nhỏ nhất thì mới cắt "…"
+ * (lớp .ten-vn), không bao giờ để dấu tích hay chip Giỗ đè lên chữ.
  */
 export function fitNameFontSize(
   name: string,
@@ -39,8 +77,7 @@ export function fitNameFontSize(
   basePx: number,
   minPx = 8.5,
 ): number {
-  const len = Math.max(1, (name || '').trim().length);
-  const fit = availPx / (len * 0.64);
+  const fit = availPx / nameWidthEm(name);
   return Math.max(minPx, Math.min(basePx, Math.floor(fit * 2) / 2));
 }
 
@@ -68,6 +105,20 @@ export function familyCardHeight(
   /** Tập ID người có ảnh đại diện (bản Nâng cấp); thiếu thì ô như cũ. */
   avatarIds?: Set<string>,
 ): number {
+  // Con dâu chưa rõ chồng (chốt 13/12): vẫn ô gia đình kiểu
+  // con trai — dòng đỏ "- CHƯA RÕ CHỒNG" ở trên (không phải người thật),
+  // con dâu chữ đen ở dưới như dòng vợ. Chiều cao = header + dòng chồng
+  // placeholder + dòng con dâu.
+  if (isStandaloneDaughterInLaw(primary)) {
+    return (
+      CARD_HEADER_H +
+      NAME_LINE_H +
+      ROW_PAD_H +
+      wifeRowHeight(primary, false, Boolean(avatarIds?.has(primary.id))) +
+      (editableMode ? EDIT_ROW_H : 0) +
+      CARD_BOTTOM_PAD_H
+    );
+  }
   const wivesCount = wives.length;
   const compact = editableMode && wivesCount >= 3;
   const hasAvatar = Boolean(avatarIds?.has(primary.id));
@@ -95,6 +146,80 @@ export function familyCardHeight(
     CARD_BOTTOM_PAD_H
   );
 }
+/**
+ * Gộp tối đa 3 con gái vào 1 ô (chốt 13/12): chị em
+ * gái LIÊN TIẾP cùng bố, không có con nối theo mình thì gộp thành 1 ô tối
+ * đa 3 dòng (có thông tin chồng vẫn gộp, xem chi tiết; chỉ người có con
+ * nối riêng mới giữ ô riêng). Trả danh sách nhóm con theo thu_tu.
+ */
+/**
+ * Lệnh 026: thứ tự trái → phải của các ô chính đúng như trên cây.
+ * Duyệt sâu từ gốc đời 1 (theo thứ tự), con theo thứ tự anh chị em
+ * (`childrenByFather` đã sắp), nên trong cùng một đời người thuộc nhánh
+ * vai vế lớn đứng trước. Người chưa nối được với gốc xếp sau, theo đời,
+ * thứ tự rồi mã. Trả về Map id → vị trí.
+ */
+export function treeLeftToRightOrder(
+  primaryCandidates: Member[],
+  sortedRoots: Member[],
+  childrenByFather: Map<string, Member[]>,
+): Map<string, number> {
+  const order = new Map<string, number>();
+  const visit = (start: Member) => {
+    const stack: Member[] = [start];
+    while (stack.length > 0) {
+      const m = stack.pop()!;
+      if (order.has(m.id)) continue;
+      order.set(m.id, order.size);
+      const kids = childrenByFather.get(m.id) ?? [];
+      for (let i = kids.length - 1; i >= 0; i--) {
+        if (!order.has(kids[i].id)) stack.push(kids[i]);
+      }
+    }
+  };
+  for (const r of sortedRoots) visit(r);
+  const rest = primaryCandidates
+    .filter((m) => !order.has(m.id))
+    .sort((a, b) => a.doi - b.doi || a.thu_tu - b.thu_tu || a.id.localeCompare(b.id));
+  for (const m of rest) visit(m);
+  return order;
+}
+
+export function groupChildrenForMerge(
+  kids: Member[],
+  hasChildren: (id: string) => boolean,
+): Member[][] {
+  const eligible = (m: Member) =>
+    m.vai_tro === 'con_gai' && !hasChildren(m.id);
+  const groups: Member[][] = [];
+  for (let i = 0; i < kids.length; i++) {
+    if (eligible(kids[i])) {
+      const grp = [kids[i]];
+      while (grp.length < 3 && i + grp.length < kids.length && eligible(kids[i + grp.length])) {
+        grp.push(kids[i + grp.length]);
+      }
+      if (grp.length >= 2) {
+        groups.push(grp);
+        i += grp.length - 1;
+      } else {
+        groups.push([kids[i]]);
+      }
+    } else {
+      groups.push([kids[i]]);
+    }
+  }
+  return groups;
+}
+
+/** Chiều cao ô gộp con gái: header + mỗi người 1 dòng (tên + năm như dòng vợ). */
+export function mergedDaughtersCardHeight(editableMode: boolean, avatarIds?: Set<string>, pair?: Member[]): number {
+  const rows = (pair ?? []).reduce(
+    (sum, m) => sum + Math.max(WIFE_ROW_H, avatarIds?.has(m.id) ? AVATAR_WIFE_PX + 8 : 0),
+    0,
+  );
+  return CARD_HEADER_H + rows + (editableMode ? EDIT_ROW_H : 0) + CARD_BOTTOM_PAD_H;
+}
+
 export const SPOUSE_GAP = 18;
 export const SIBLING_GAP = 28;
 export const LEVEL_GAP = 76;
@@ -113,6 +238,8 @@ export interface PositionedCard {
   isCollapsed: boolean;
   hasMismatchWithParent: boolean;
   isFounder: boolean; // true for the Đời 1 founder card (2x size + dragon strip)
+  /** Lệnh 030: id người chính của ô cha (dùng sáng "đường về cụ tổ"). */
+  parentCardId?: string;
 }
 
 export interface OrthogonalConnector {
@@ -142,6 +269,7 @@ export interface OrgTreeLayoutResult {
 
 interface InternalTreeNode {
   primary: Member;
+  mergedDaughters?: Member[];
   wives: Member[]; // sorted ascending by thu_tu
   children: InternalTreeNode[]; // sorted ascending by thu_tu
   directChildrenCount: number;
@@ -169,6 +297,9 @@ export function buildOrgTreeLayout(
   symbolMembers?: Member[],
   /** Tập ID người có ảnh đại diện (bản Nâng cấp) để tính chiều cao ô. */
   avatarIds?: Set<string>,
+  /** Chỉ hiển thị đúng một đời (chốt 13/12): mọi ô đời này xếp
+   * một hàng theo gia đình, vợ vẫn trong ô chồng, không vẽ đời khác/đường nối. */
+  onlyDoi?: number | null,
 ): OrgTreeLayoutResult {
   if (members.length === 0) {
     return {
@@ -197,7 +328,11 @@ export function buildOrgTreeLayout(
         const list = wivesByHusband.get(husband.id) ?? [];
         list.push(m);
         wivesByHusband.set(husband.id, list);
-      } else {
+      } else if (isStandaloneDaughterInLaw(m)) {
+        // Con dâu chưa rõ chồng: ô gia đình (đỏ "- CHƯA RÕ CHỒNG" trên,
+        // con dâu đen dưới) nối từ đời trước theo id_bo, xếp cuối.
+        primaryCandidates.push(m);
+      } else if (!onlyDoi || m.doi === onlyDoi) {
         unlinkedMembers.push(m);
       }
     } else {
@@ -223,7 +358,8 @@ export function buildOrgTreeLayout(
     } else {
       if (m.doi === 1) {
         roots.push(m);
-      } else {
+      } else if (!onlyDoi || m.doi !== onlyDoi) {
+        // Chế độ 1 đời: người đời đang xem là gốc hàng ngang, không phải "chưa nối".
         unlinkedMembers.push(m);
       }
     }
@@ -231,12 +367,36 @@ export function buildOrgTreeLayout(
 
   // Sort children by thu_tu ascending (left -> right: oldest child on left, youngest on right)
   for (const list of childrenByFather.values()) {
-    list.sort((a, b) => a.thu_tu - b.thu_tu || a.id.localeCompare(b.id));
+    list.sort(compareSiblings); // con dâu chưa rõ chồng xếp cuối anh chị em
   }
   roots.sort((a, b) => a.thu_tu - b.thu_tu || a.id.localeCompare(b.id));
 
   // Choose active roots (supports "Xem riêng từ nhánh này")
   let activeRoots: Member[] = roots;
+  if (onlyDoi) {
+    // Chỉ 1 đời: gốc = mọi ô chính của đời đó, xếp ĐÚNG thứ tự trái → phải
+    // như trên cây (lệnh 026): theo nhánh tổ tiên rồi thứ tự anh chị em,
+    // vai vế lớn bên trái. Trước đây xếp theo vị trí của bố trong dữ liệu
+    // nên lộn xộn. Đang xem riêng nhánh thì chỉ lấy trong nhánh đó.
+    const treeOrder = treeLeftToRightOrder(primaryCandidates, roots, childrenByFather);
+    let pool = primaryCandidates.filter((m) => m.doi === onlyDoi);
+    if (focusedRootId && byId.get(focusedRootId)) {
+      const inBranch = new Set<string>();
+      const walk = (id: string) => {
+        if (inBranch.has(id)) return;
+        inBranch.add(id);
+        for (const k of childrenByFather.get(id) ?? []) walk(k.id);
+      };
+      walk(focusedRootId);
+      pool = pool.filter((m) => inBranch.has(m.id));
+    }
+    pool.sort((a, b) => {
+      const oa = treeOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const ob = treeOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      return oa - ob || compareSiblings(a, b);
+    });
+    activeRoots = pool;
+  } else
   if (focusedRootId) {
     const target = byId.get(focusedRootId);
     if (target) {
@@ -273,20 +433,21 @@ export function buildOrgTreeLayout(
   };
 
   // Build visible hierarchy with contour-based compact orthogonal layout
-  const buildSubtree = (primary: Member, depth: number): InternalTreeNode => {
+  const buildSubtree = (primary: Member, depth: number, mergedDaughters?: Member[]): InternalTreeNode => {
     visited.add(primary.id);
+    for (const d of mergedDaughters ?? []) visited.add(d.id);
     const wives = wivesByHusband.get(primary.id) ?? [];
     for (const w of wives) visited.add(w.id);
 
     const rawKids = childrenByFather.get(primary.id) ?? [];
     const descendantCount = countDescendants(primary.id);
-    const isCollapsed = rawKids.length > 0 && collapsedIds.has(primary.id);
+    const isCollapsed = !onlyDoi && rawKids.length > 0 && collapsedIds.has(primary.id);
 
     const visibleChildNodes: InternalTreeNode[] = [];
-    if (!isCollapsed) {
-      for (const kid of rawKids) {
-        if (!visited.has(kid.id)) {
-          visibleChildNodes.push(buildSubtree(kid, depth + 1));
+    if (!onlyDoi && !isCollapsed) {
+      for (const group of groupChildrenForMerge(rawKids, (id) => (childrenByFather.get(id) ?? []).length > 0)) {
+        if (!visited.has(group[0].id)) {
+          visibleChildNodes.push(buildSubtree(group[0], depth + 1, group.slice(1)));
         }
       }
     }
@@ -312,16 +473,19 @@ export function buildOrgTreeLayout(
     );
     const cardHeight = isFounder
       ? (familyCardHeight(primary, wives, editableMode, badgeChars, avatarIds) + ROOT_DRAGON_H) * ROOT_SCALE
-      : familyCardHeight(primary, wives, editableMode, badgeChars, avatarIds);
+      : mergedDaughters?.length
+        ? mergedDaughtersCardHeight(editableMode, avatarIds, [primary, ...mergedDaughters])
+        : familyCardHeight(primary, wives, editableMode, badgeChars, avatarIds);
     const selfLeft = -cardWidth / 2;
     const selfRight = cardWidth / 2;
 
     if (visibleChildNodes.length === 0) {
       return {
         primary,
+        mergedDaughters,
         wives,
         children: [],
-        directChildrenCount: rawKids.length,
+        directChildrenCount: onlyDoi ? 0 : rawKids.length,
         descendantCount,
         isCollapsed,
         cardHeight,
@@ -380,9 +544,10 @@ export function buildOrgTreeLayout(
 
     return {
       primary,
+      mergedDaughters,
       wives,
       children: visibleChildNodes,
-      directChildrenCount: rawKids.length,
+      directChildrenCount: onlyDoi ? 0 : rawKids.length,
       descendantCount,
       isCollapsed,
       cardHeight,
@@ -395,7 +560,25 @@ export function buildOrgTreeLayout(
     };
   };
 
-  const rootTrees = activeRoots.map((r) => buildSubtree(r, 0));
+  const rootTrees = onlyDoi
+    ? // Gộp tối đa 3 chị em gái liên tiếp cùng bố một ô như trên cây.
+      (() => {
+        const trees: InternalTreeNode[] = [];
+        let i = 0;
+        while (i < activeRoots.length) {
+          const fatherId = activeRoots[i].id_bo;
+          const family: Member[] = [];
+          while (i < activeRoots.length && activeRoots[i].id_bo === fatherId) {
+            family.push(activeRoots[i]);
+            i++;
+          }
+          for (const group of groupChildrenForMerge(family, () => false)) {
+            trees.push(buildSubtree(group[0], 0, group.slice(1)));
+          }
+        }
+        return trees;
+      })()
+    : activeRoots.map((r) => buildSubtree(r, 0));
 
   // Level Y positions from the tallest card on each level (card height varies
   // with wife count), so a tall card never overlaps the level below it.
@@ -471,11 +654,13 @@ export function buildOrgTreeLayout(
       height: node.cardHeight,
       isPrimary: true,
       wives: node.wives,
+      mergedDaughters: node.mergedDaughters,
       childrenCount: node.directChildrenCount,
       descendantCount: node.descendantCount,
       isCollapsed: node.isCollapsed,
       hasMismatchWithParent,
       isFounder: node.isFounder,
+      parentCardId: parentMember?.id,
     };
     cards.push(primaryCard);
     cardById.set(node.primary.id, primaryCard);
@@ -486,6 +671,8 @@ export function buildOrgTreeLayout(
     for (const wife of node.wives) {
       cardById.set(wife.id, primaryCard);
     }
+    // Con gái gộp chung ô: tra cứu/tìm kiếm vẫn nhảy tới đúng ô.
+    for (const d of node.mergedDaughters ?? []) cardById.set(d.id, primaryCard);
 
     // Orthogonal connector from bottom center of RED father card straight down to children
     if (node.children.length > 0) {

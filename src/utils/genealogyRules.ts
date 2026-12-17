@@ -1,4 +1,4 @@
-import { DataWarning, Member } from '../types/genealogy';
+import type { DataWarning, Member } from '../types/genealogy';
 
 const OCR_KEYWORDS = ['MỜ', 'CHƯA CHẮC', 'KIỂM TRA'];
 
@@ -16,9 +16,188 @@ export function normalizeHoTen(value: unknown): string {
     .toLocaleUpperCase('vi-VN');
 }
 
-/** Con dâu chưa rõ chồng: vo_dau chưa gắn id_chong nhưng có id_bo (nhánh riêng). */
-export function isStandaloneDaughterInLaw(m: Member): boolean {
-  return m.vai_tro === 'vo_dau' && !String(m.id_chong || '').trim() && Boolean(String(m.id_bo || '').trim());
+/** Áp chuẩn hoa họ tên cho một bản ghi người (không đổi dữ liệu khác). */
+export function applyHoTenUpper<T extends { ho_ten?: string }>(m: T): T {
+  const ho_ten = normalizeHoTen(m.ho_ten);
+  return ho_ten === m.ho_ten ? m : { ...m, ho_ten };
+}
+
+/** Bỏ dấu tiếng Việt để tìm kiếm không dấu (dùng chung tìm kiếm chính + đề xuất). */
+export function normalizeVi(value: string): string {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLocaleLowerCase('vi-VN')
+    .trim();
+}
+
+/**
+ * Xếp hạng tìm người: khớp nguyên cụm (kể cả đúng dấu) trước, rồi khớp
+ * mọi từ theo thứ tự trong tên, cuối cùng mới khớp từ rời trong hồ sơ.
+ * Trả null nếu không khớp. Điểm càng nhỏ càng ưu tiên.
+ * Ví dụ "Văn kỷ" -> MẪU VĂN KỶ (đúng dấu) trên MẪU VĂN KỲ,
+ * dù bỏ dấu cả hai đều là "van ky".
+ */
+export function memberSearchScore(member: Member, rawQuery: string): number | null {
+  // NFC: bàn phím điện thoại có thể gửi chữ dạng tổ hợp (NFD), tên trong
+  // dữ liệu dạng dựng sẵn — không chuẩn hoá thì "Kỷ" không khớp "KỶ".
+  const qRaw = String(rawQuery ?? '').normalize('NFC').trim().toLocaleLowerCase('vi-VN');
+  const q = normalizeVi(rawQuery);
+  if (!q) return null;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const nameRaw = String(member.ho_ten ?? '').normalize('NFC').trim().toLocaleLowerCase('vi-VN');
+  const name = normalizeVi(member.ho_ten);
+  const id = normalizeVi(member.id);
+  const haystack = normalizeVi(
+    `${member.ho_ten} ${member.biet_danh ?? ''} ${member.id} ${member.nam_sinh} ${member.ngay_gio_am} ${member.dia_chi} ${member.ghi_chu} ${member.noi_an_tang ?? ''}`,
+  );
+  const nameWordsRaw = nameRaw.split(/\s+/).filter(Boolean);
+  const nameWords = name.split(/\s+/).filter(Boolean);
+  if (id === q) return 0;
+  if (nameRaw === qRaw) return 1;
+  // Chỉ ưu tiên đúng dấu khi người gõ có dấu; gõ không dấu ("quy") thì
+  // xếp theo đời -> alphabet, không để QUY đời 5 nhảy trên đời 4.
+  const hasDiacritics = qRaw !== q;
+  // Khớp đúng một từ/cụm trong họ tên đúng dấu (gõ "Kỷ" -> MẪU VĂN KỶ
+  // đầu tiên, trên KỲ/KỲ ANH chỉ khớp bỏ dấu/chuỗi con).
+  if (hasDiacritics && nameWordsRaw.includes(qRaw)) return 2;
+  if (hasDiacritics && nameRaw.includes(qRaw)) return 3;
+  // Mọi khớp còn lại trong họ tên (đúng từ bỏ dấu, chuỗi con, nguyên cụm
+  // bỏ dấu) cùng một nhóm: sắp đời trước -> sau rồi alphabet, không để
+  // đời 4 rơi xuống sau đời 5/6.
+  if (nameWords.includes(q) || name.includes(q)) return 5;
+  // Lệnh 013: biệt danh ("ông Tư", "Cụ Cả") khớp như họ tên.
+  const nick = normalizeVi(member.biet_danh ?? '');
+  if (nick && nick.includes(q)) return 5;
+  // Mọi từ xuất hiện trong tên theo đúng thứ tự gõ.
+  let pos = 0;
+  let inOrder = true;
+  for (const t of tokens) {
+    const idx = name.indexOf(t, pos);
+    if (idx === -1) { inOrder = false; break; }
+    pos = idx + t.length;
+  }
+  if (inOrder) return 5;
+  // Chỉ khớp qua ghi chú/hồ sơ (vd "vợ của MẪU VĂN KỲ"): điểm cuối,
+  // rankMemberSearch sẽ loại khi đã có người khớp trong họ tên.
+  if (tokens.every((t) => haystack.includes(t))) return 10;
+  return null;
+}
+
+/**
+ * Tìm + xếp hạng người theo memberSearchScore (khớp nguyên cụm/đúng tên
+ * trước nhóm khớp rời). Trong cùng nhóm khớp tương đương: đời trước
+ * sang đời sau (doi tăng dần), rồi họ tên theo alphabet tiếng Việt
+ * (chốt 13/12/2026).
+ */
+export function rankMemberSearch(members: Member[], rawQuery: string, limit = 50): Member[] {
+  const scored = members
+    .map((m) => ({ member: m, score: memberSearchScore(m, rawQuery) }))
+    .filter((x): x is { member: Member; score: number } => x.score !== null);
+  // Đã có người khớp trong họ tên thì bỏ người chỉ khớp qua ghi chú/hồ sơ
+  // (điểm 10) để không chen giữa danh sách sai thứ tự đời.
+  const hasNameMatch = scored.some((x) => x.score < 10);
+  return scored
+    .filter((x) => !hasNameMatch || x.score < 10)
+    .sort(
+      (a, b) =>
+        a.score - b.score ||
+        a.member.doi - b.member.doi ||
+        a.member.ho_ten.localeCompare(b.member.ho_ten, 'vi'),
+    )
+    .slice(0, limit)
+    .map((x) => x.member);
+}
+
+/**
+ * Chốt chống nhầm danh tính (sự cố 13/12/2026: thông tin vợ bị ghi vào ô
+ * chồng). Trả danh sách thay đổi
+ * "danh tính" cần người sửa xác nhận rõ trước khi lưu/gửi:
+ * - đổi vai trò hoặc giới tính (bất kỳ lúc nào);
+ * - đổi họ tên đồng thời với năm sinh / ngày mất / ngày giỗ.
+ * Chỉ sửa dấu/chữ hoa của tên (bỏ dấu so sánh bằng nhau) thì không cảnh báo.
+ */
+export function identityChangeWarnings(
+  original: Member,
+  draft: Partial<Record<string, string | number>>,
+): string[] {
+  const warnings: string[] = [];
+  const val = (col: string) => String(draft[col] ?? '').trim();
+  const orig = (col: keyof Member) => String(original[col] ?? '').trim();
+  if (draft.vai_tro !== undefined && val('vai_tro') !== orig('vai_tro')) {
+    warnings.push(`Vai trò: ${orig('vai_tro')} -> ${val('vai_tro')}`);
+  }
+  if (draft.gioi_tinh !== undefined && val('gioi_tinh') !== orig('gioi_tinh')) {
+    warnings.push(`Giới tính: ${orig('gioi_tinh')} -> ${val('gioi_tinh')}`);
+  }
+  const nameChanged =
+    draft.ho_ten !== undefined && normalizeVi(val('ho_ten')) !== normalizeVi(orig('ho_ten'));
+  if (nameChanged) {
+    const dateCols: Array<[string, string]> = [
+      ['nam_sinh', 'Năm sinh'],
+      ['ngay_mat', 'Năm mất'],
+      ['ngay_gio_am', 'Ngày giỗ'],
+    ];
+    const changedDates = dateCols.filter(
+      ([col]) => draft[col] !== undefined && val(col) !== orig(col as keyof Member),
+    );
+    if (changedDates.length > 0) {
+      warnings.push(`Họ tên: ${normalizeHoTen(orig('ho_ten'))} -> ${normalizeHoTen(val('ho_ten'))}`);
+      for (const [col, label] of changedDates) {
+        // Lệnh 028: năm sinh, năm mất chỉ hiện năm như khung chi tiết.
+        const show = (v: string) => (col === 'nam_sinh' || col === 'ngay_mat' ? chiNam(v) : v);
+        warnings.push(`${label}: ${show(orig(col as keyof Member)) || '(trống)'} -> ${show(val(col)) || '(trống)'}`);
+      }
+    }
+  }
+  return warnings;
+}
+
+/** Lệnh 028 (anh 15/12: "gia phả chỉ quan tâm năm sinh, năm mất và ngày giỗ
+ *  thôi"): năm sinh và năm mất chỉ HIỆN năm. "19/8/1903", "19.8.1903",
+ *  "1903-08-19", "8/1903" -> "1903"; chỉ có năm -> giữ; chữ khác ("Khoảng
+ *  1950"), ngày sai hoặc có thêm chữ -> giữ nguyên như đã nhập.
+ *  Chỉ đổi cách hiện, dữ liệu trong DB giữ nguyên (ngày giỗ ở ô riêng). */
+export function chiNam(value: unknown): string {
+  const t = String(value ?? '').trim();
+  if (!t) return '';
+  const okDM = (d: number, mo: number) => d >= 1 && d <= 31 && mo >= 1 && mo <= 12;
+  let m = t.match(/^(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})$/);
+  if (m && okDM(Number(m[1]), Number(m[2]))) return m[3];
+  m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m && okDM(Number(m[3]), Number(m[2]))) return m[1];
+  m = t.match(/^(\d{1,2})\s*[/.-]\s*(\d{4})$/);
+  if (m && Number(m[1]) >= 1 && Number(m[1]) <= 12) return m[2];
+  return t;
+}
+
+/** Lệnh 027 giữ tên cũ; lệnh 028 đổi thành chỉ hiện năm. */
+export const formatNamMat = chiNam;
+
+/** Lệnh 028: ô Năm sinh / Năm mất khi nhập mới hoặc sửa chỉ nhận năm 4 chữ số.
+ *  Trả câu lỗi, hoặc '' nếu được. Ô trống thì được. */
+export function kiemNam(label: string, value: unknown): string {
+  const t = String(value ?? '').trim();
+  if (!t) return '';
+  if (/^\d{4}$/.test(t)) {
+    const y = Number(t);
+    if (y >= 1000 && y <= new Date().getFullYear() + 1) return '';
+  }
+  return `${label}: chỉ gõ năm, 4 chữ số, ví dụ 1937. Ngày giỗ âm lịch ghi ở ô Ngày giỗ.`;
+}
+
+/** Cụ Tổ đời 1: tuyệt đối không đổi vai trò/giới tính qua form sửa. */
+export function isRootRoleGenderChange(
+  original: Member,
+  draft: Partial<Record<string, string | number>>,
+): boolean {
+  if (original.doi !== 1) return false;
+  return (
+    (draft.vai_tro !== undefined && String(draft.vai_tro).trim() !== original.vai_tro) ||
+    (draft.gioi_tinh !== undefined && String(draft.gioi_tinh).trim() !== original.gioi_tinh)
+  );
 }
 
 export function hasOcrWarningText(ghiChu: string): boolean {
@@ -34,6 +213,164 @@ export function hasOcrWarningText(ghiChu: string): boolean {
  */
 export function isMotherLink(parent: Member | undefined): boolean {
   return parent?.vai_tro === 'con_gai';
+}
+
+/**
+ * Khóa liên động giỗ → đã mất (chốt 13/12/2026): đã điền
+ * ngày giỗ thì trạng thái tự chuyển ĐÃ MẤT (huy hiệu M, không tuổi).
+ * Không tự chuyển ngược khi xoá giỗ — tránh mất dữ liệu, người nhập tự
+ * đổi trạng thái nếu thật sự còn sống.
+ */
+export function applyGioStatus<T extends { ngay_gio_am?: string | null; trang_thai?: string }>(m: T): T {
+  if (String(m.ngay_gio_am || '').trim() && m.trang_thai !== 'da_mat') {
+    return { ...m, trang_thai: 'da_mat' as T['trang_thai'] };
+  }
+  return m;
+}
+
+/**
+ * Con dâu chưa rõ chồng (chốt 13/12/2026): vai_tro vo_dau, không có
+ * id_chong nhưng có id_bo (bố/mẹ đời trước). Hiển thị ô gia đình, nối nhánh
+ * từ đời trước theo id_bo, xếp cuối trong anh chị em — không phải thẻ đứt
+ * nhánh. Khi rõ chồng thì điền id_chong, tự về ô chồng.
+ */
+export function isStandaloneDaughterInLaw(m: Member): boolean {
+  return m.vai_tro === 'vo_dau' && !String(m.id_chong || '').trim() && Boolean(String(m.id_bo || '').trim());
+}
+
+/** Sắp anh chị em: theo thu_tu, riêng con dâu chưa rõ chồng luôn xếp cuối. */
+export function compareSiblings(a: Member, b: Member): number {
+  const da = isStandaloneDaughterInLaw(a) ? 1 : 0;
+  const db = isStandaloneDaughterInLaw(b) ? 1 : 0;
+  return da - db || a.thu_tu - b.thu_tu || a.id.localeCompare(b.id);
+}
+
+/** Con thuộc dãy thứ tự anh chị em (suất đinh/con gái nối theo id_bo). */
+function isNumberedChild(m: Member): boolean {
+  return (m.vai_tro === 'xuat_dinh' || m.vai_tro === 'con_gai') && Boolean(String(m.id_bo || '').trim());
+}
+
+export interface SiblingOrderShiftResult {
+  /** Toàn bộ danh sách sau khi dịch thứ tự (giữ thứ tự mảng đầu vào). */
+  members: Member[];
+  /**
+   * Các hàng cần ghi: mọi hàng trong updatedRows (thu_tu có thể đã được
+   * chuẩn hoá) + anh chị em cũ bị dịch thu_tu. Hàng bị dịch giữ nguyên
+   * version cũ — điểm chốt ghi tự tăng version + ghi nhật ký thu_tu.
+   */
+  changedRows: Member[];
+}
+
+/**
+ * Chèn/dịch thứ tự anh chị em (chốt 13/12/2026):
+ * thêm/chèn con ở Thứ N thì anh chị em cũ có thu_tu >= N lần lượt +1
+ * (vd thêm con Thứ 1 thì con Thứ 1 cũ thành Thứ 2, các con sau +1), không trùng,
+ * không hở. Sửa thu_tu một người cũng dịch các anh chị em liên quan;
+ * chuyển nhà (đổi id_bo) đóng hở ở nhà cũ, chèn vào nhà mới; xoá người
+ * (deletedIds) đóng hở. Con dâu chưa rõ chồng luôn xếp cuối dãy.
+ * Vợ (vo_dau có id_chong) không thuộc dãy này — thu_tu của vợ là thứ vợ.
+ */
+export function applySiblingOrderShift(
+  prevMembers: Member[],
+  updatedRows: Member[],
+  deletedIds: string[] = [],
+): SiblingOrderShiftResult {
+  const deleted = new Set(deletedIds);
+  const prevById = new Map(prevMembers.map((m) => [m.id, m]));
+  const updatedById = new Map(updatedRows.map((m) => [m.id, m]));
+  const inputIndex = new Map(updatedRows.map((m, i) => [m.id, i]));
+
+  // Danh sách cuối dự kiến (trước khi dịch thu_tu).
+  const nextById = new Map<string, Member>();
+  for (const m of prevMembers) {
+    if (!deleted.has(m.id)) nextById.set(m.id, updatedById.get(m.id) ?? m);
+  }
+  for (const m of updatedRows) {
+    if (!deleted.has(m.id)) nextById.set(m.id, m);
+  }
+
+  // Các nhà bị ảnh hưởng: id_bo cũ + mới của hàng sắp ghi/xoá.
+  const affectedFathers = new Set<string>();
+  const noteFather = (m: Member | undefined) => {
+    if (m && (isNumberedChild(m) || isStandaloneDaughterInLaw(m))) {
+      affectedFathers.add(String(m.id_bo).trim());
+    }
+  };
+  for (const row of updatedRows) {
+    noteFather(prevById.get(row.id));
+    noteFather(row);
+  }
+  for (const id of deleted) noteFather(prevById.get(id));
+
+  const assignedThuTu = new Map<string, number>();
+
+  for (const fatherId of affectedFathers) {
+    const prevKids = prevMembers
+      .filter((m) => !deleted.has(m.id) && isNumberedChild(m) && String(m.id_bo).trim() === fatherId)
+      .sort((a, b) => (a.thu_tu || 999) - (b.thu_tu || 999) || a.id.localeCompare(b.id));
+    const finalKids = [...nextById.values()].filter(
+      (m) => isNumberedChild(m) && String(m.id_bo).trim() === fatherId,
+    );
+    const finalIds = new Set(finalKids.map((m) => m.id));
+
+    // Hàng "chèn chủ động": người mới, hoặc đổi thu_tu / id_bo / vai_tro.
+    const isExplicit = (m: Member): boolean => {
+      if (!updatedById.has(m.id)) return false;
+      const prev = prevById.get(m.id);
+      if (!prev) return true;
+      return (
+        prev.thu_tu !== m.thu_tu ||
+        String(prev.id_bo || '').trim() !== String(m.id_bo || '').trim() ||
+        prev.vai_tro !== m.vai_tro
+      );
+    };
+
+    // Giữ nguyên vị trí tương đối của anh chị em không chèn chủ động,
+    // rồi chèn từng hàng chủ động vào đúng Thứ N (dịch người cũ +1).
+    const ordered: Member[] = prevKids.filter((m) => finalIds.has(m.id) && !isExplicit(nextById.get(m.id)!));
+    const explicit = finalKids
+      .filter(isExplicit)
+      .sort(
+        (a, b) =>
+          (a.thu_tu || 999) - (b.thu_tu || 999) ||
+          (inputIndex.get(a.id) ?? 0) - (inputIndex.get(b.id) ?? 0),
+      );
+    for (const kid of explicit) {
+      const pos = Math.min(Math.max(Math.trunc(kid.thu_tu) || ordered.length + 1, 1), ordered.length + 1);
+      ordered.splice(pos - 1, 0, kid);
+    }
+    // Người còn lại (vd dữ liệu cũ chưa có trong prevKids vì đổi vai trò
+    // mà không qua updatedRows) xếp cuối theo thu_tu hiện có.
+    const placed = new Set(ordered.map((m) => m.id));
+    for (const kid of finalKids
+      .filter((m) => !placed.has(m.id))
+      .sort((a, b) => (a.thu_tu || 999) - (b.thu_tu || 999) || a.id.localeCompare(b.id))) {
+      ordered.push(kid);
+    }
+    ordered.forEach((m, i) => assignedThuTu.set(m.id, i + 1));
+
+    // Con dâu chưa rõ chồng: luôn sau dãy con, giữ thứ tự tương đối cũ.
+    const standalone = [...nextById.values()]
+      .filter((m) => isStandaloneDaughterInLaw(m) && String(m.id_bo).trim() === fatherId)
+      .sort((a, b) => (a.thu_tu || 999) - (b.thu_tu || 999) || a.id.localeCompare(b.id));
+    standalone.forEach((m, i) => assignedThuTu.set(m.id, ordered.length + i + 1));
+  }
+
+  const changedById = new Map<string, Member>();
+  const members: Member[] = [];
+  const seen = new Set<string>();
+  const pushMember = (m: Member) => {
+    if (seen.has(m.id) || deleted.has(m.id)) return;
+    seen.add(m.id);
+    const assigned = assignedThuTu.get(m.id);
+    const final = assigned !== undefined && assigned !== m.thu_tu ? { ...m, thu_tu: assigned } : m;
+    members.push(final);
+    if (updatedById.has(m.id) || final !== m) changedById.set(m.id, final);
+  };
+  for (const m of prevMembers) pushMember(nextById.get(m.id) ?? m);
+  for (const m of updatedRows) pushMember(nextById.get(m.id) ?? m);
+
+  return { members, changedRows: [...changedById.values()] };
 }
 
 // ---------------------------------------------------------------------------
@@ -141,7 +478,9 @@ export function detectDataWarnings(members: Member[]): DataWarning[] {
   for (const m of members) {
     // 1. Đứt đường dẫn (Broken links)
     if (m.vai_tro === 'vo_dau') {
-      if (!m.id_chong) {
+      if (!m.id_chong && isStandaloneDaughterInLaw(m)) {
+        // Con dâu chưa rõ chồng nối theo id_bo: hợp lệ, không cảnh báo đứt nhánh.
+      } else if (!m.id_chong) {
         warnings.push({
           id: `missing-husband-${m.id}`,
           category: 'broken_link',
@@ -304,9 +643,19 @@ export function validateNewMember(
 ): { ok: boolean; error?: string } {
   const byId = new Map(members.map((m) => [m.id, m]));
   if (!data.ho_ten.trim()) return { ok: false, error: 'Họ và tên không được để trống.' };
-  if (data.vai_tro === 'vo_dau') {
+  if (data.vai_tro === 'vo_dau' && !data.id_chong.trim() && data.id_bo.trim()) {
+    // Con dâu chưa rõ chồng: nối theo bố/mẹ đời trước (id_bo), đời = đời bố + 1.
+    const father = byId.get(data.id_bo.trim());
+    if (!father) return { ok: false, error: `Người thân đã chọn không tồn tại.` };
+    if (father.vai_tro !== 'xuat_dinh' && !isMotherLink(father)) {
+      return { ok: false, error: 'Bố của con dâu phải là người Suất đinh (hoặc mẹ nối theo mẹ).' };
+    }
+    if (father.doi !== data.doi - 1) {
+      return { ok: false, error: `Đời con dâu phải bằng Đời bố + 1 (${father.ho_ten}, Đời ${father.doi} → Đời ${father.doi + 1}).` };
+    }
+  } else if (data.vai_tro === 'vo_dau') {
     if (!data.id_chong.trim()) {
-      return { ok: false, error: 'Vợ / Con dâu bắt buộc phải có Mã Chồng (id_chong).' };
+      return { ok: false, error: 'Vợ / Con dâu bắt buộc phải chọn chồng, hoặc chọn bố chồng nếu chưa rõ chồng.' };
     }
     const husband = byId.get(data.id_chong.trim());
     if (!husband) {
@@ -476,7 +825,7 @@ export function getFamilyRelations(members: Member[], memberId: string): FamilyR
   const siblings = parentLink
     ? members
         .filter((m) => m.id !== member.id && m.id_bo === parentLink.id)
-        .sort((a, b) => (a.thu_tu ?? 999) - (b.thu_tu ?? 999))
+        .sort(compareSiblings)
     : [];
   const daughters = children.filter((c) => c.vai_tro === 'con_gai');
   return { father, mother, parentLink, fatherWives, spouse, children, siblings, daughters };
@@ -504,15 +853,21 @@ export function titleCaseName(name: string): string {
  * tên mới). Chỉ gọi cho ghi chú của người phối ngẫu, không đụng người khác.
  */
 export function syncSpouseNoteName(note: string, oldName: string, newName: string): string {
-  const oldClean = String(oldName ?? '').trim();
-  const newClean = String(newName ?? '').trim();
-  if (!note || !oldClean || !newClean || oldClean === newClean) return note;
-  let next = note.split(oldClean).join(newClean);
-  const oldTitle = titleCaseName(oldClean);
-  const newTitle = titleCaseName(newClean);
-  if (oldTitle && oldTitle !== oldClean) {
-    next = next.split(oldTitle).join(newTitle);
-  }
+  const oldClean = String(oldName ?? '').normalize('NFC').trim().replace(/\s+/g, ' ');
+  // Tên đồng bộ vào ghi chú vợ/chồng theo chuẩn hoa hoàn toàn.
+  const newClean = normalizeHoTen(newName);
+  if (!note || !oldClean || !newClean) return note;
+  // Thay mọi dạng viết của tên cũ (nguyên văn, Title Case, thường, HOA)
+  // bằng tên mới viết hoa; tên không đổi nội dung nhưng ghi chú còn dạng
+  // thường/Title Case cũng được đưa về hoa.
+  const variants = [...new Set([
+    oldClean,
+    titleCaseName(oldClean),
+    oldClean.toLocaleLowerCase('vi-VN'),
+    normalizeHoTen(oldClean),
+  ])].filter((v) => v && v !== newClean);
+  let next = note;
+  for (const v of variants) next = next.split(v).join(newClean);
   return next;
 }
 

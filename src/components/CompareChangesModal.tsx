@@ -4,8 +4,8 @@ import { Member, MemberChange } from '../types/genealogy';
 import { applySelectedDiff, buildMemberDiff, SelectedWritePlan } from '../utils/diffCompare';
 import { changeSourceLabel, formatChangeValue } from '../utils/changeLog';
 import { PasswordInput } from './PasswordInput';
-import { newBlockingIssues } from '../utils/dataRules.mjs';
-import { DataRuleGate, allBypassed, bypassNoteFromReasons } from './DataRuleGate';
+import { newBlockingIssues, type DataRuleIssue } from '../utils/dataRules.mjs';
+import { DataRuleGate, allBypassed, bypassNoteFromReasons, dataIssueKey } from './DataRuleGate';
 
 export interface CompareChangesModalProps {
   open: boolean;
@@ -23,7 +23,11 @@ export interface CompareChangesModalProps {
   requireAdminPassword?: boolean;
   /** Thông báo hiện đầu màn hình (vd vừa lệch version, đã tải bản mới). */
   notice?: string;
-  onVerifyAdminPassword?: (password?: string) => boolean;
+  /** Lệnh 024: kiểm thật mật khẩu Admin trên Supabase Auth khi bấm Lưu. */
+  onCheckAdminPassword?: (password?: string) => Promise<boolean>;
+  /** Lệnh 013: lý do bỏ qua điền sẵn cho lỗi Chặn đã biết trước
+   *  (vd người mới nhập Excel chưa có bố → hàng Chưa nối). Admin vẫn sửa được. */
+  defaultBypassReason?: (issue: DataRuleIssue) => string;
   onCancel: () => void;
   /** Người dùng xác nhận: nhận kế hoạch ghi theo các ô được giữ lại. */
   onConfirm: (plan: SelectedWritePlan) => Promise<void>;
@@ -58,7 +62,8 @@ export const CompareChangesModal: React.FC<CompareChangesModalProps> = ({
   historyAvailable = true,
   requireAdminPassword = false,
   notice,
-  onVerifyAdminPassword,
+  onCheckAdminPassword,
+  defaultBypassReason,
   onCancel,
   onConfirm,
 }) => {
@@ -93,9 +98,9 @@ export const CompareChangesModal: React.FC<CompareChangesModalProps> = ({
   const selectedCells = diff.cells.filter((c) => selected.has(c.key));
   const selectedRegression = selectedCells.filter((c) => c.regression);
   const unackedRegression = selectedRegression.filter((c) => !regressionAck.has(c.key));
-  const passwordOk =
-    !requireAdminPassword ||
-    (onVerifyAdminPassword?.() ?? false);
+  // Lệnh 024: ô mật khẩu phải có chữ mới bật nút Lưu; đúng/sai do máy chủ
+  // Supabase Auth kiểm khi bấm Lưu (handleConfirm).
+  const passwordOk = !requireAdminPassword || adminPassword.trim().length > 0;
   // Mục 3: lỗi mức Chặn mới phát sinh từ các ô đang giữ khóa nút Lưu,
   // trừ khi Admin điền lý do bỏ qua từng trường hợp.
   const selectedPlan = applySelectedDiff(current, proposed, diff, selected);
@@ -112,7 +117,17 @@ export const CompareChangesModal: React.FC<CompareChangesModalProps> = ({
   })();
   const gateIssues =
     diff.totalChanges > 0 ? newBlockingIssues(current, resultingMembers) : [];
-  const gateOk = allBypassed(gateIssues, bypassReasons);
+  const effectiveReasons: Record<string, string> = { ...bypassReasons };
+  if (defaultBypassReason) {
+    for (const i of gateIssues) {
+      const k = dataIssueKey(i);
+      if (effectiveReasons[k] === undefined) {
+        const r = defaultBypassReason(i);
+        if (r) effectiveReasons[k] = r;
+      }
+    }
+  }
+  const gateOk = allBypassed(gateIssues, effectiveReasons);
   const canSave =
     diff.totalChanges > 0 &&
     selectedCells.length > 0 &&
@@ -136,9 +151,17 @@ export const CompareChangesModal: React.FC<CompareChangesModalProps> = ({
     setBusy(true);
     setError('');
     try {
+      if (requireAdminPassword) {
+        const ok = onCheckAdminPassword ? await onCheckAdminPassword(adminPassword) : false;
+        if (!ok) {
+          setError('Mật khẩu Admin chưa đúng. Chưa lưu gì.');
+          setBusy(false);
+          return;
+        }
+      }
       const plan = applySelectedDiff(current, proposed, diff, selected);
       if (gateIssues.length > 0) {
-        plan.bypassNote = bypassNoteFromReasons(gateIssues, bypassReasons);
+        plan.bypassNote = bypassNoteFromReasons(gateIssues, effectiveReasons);
       }
       await onConfirm(plan);
     } catch (err: any) {
@@ -323,9 +346,7 @@ export const CompareChangesModal: React.FC<CompareChangesModalProps> = ({
                 onChange={setAdminPassword}
                 placeholder="Mật khẩu Admin..."
               />
-              {adminPassword.length > 0 && !passwordOk && (
-                <p className="text-red-700 font-semibold mt-1">Mật khẩu Admin chưa đúng.</p>
-              )}
+              <p className="text-stone-500 mt-1">Máy chủ kiểm mật khẩu khi bấm Lưu.</p>
             </div>
           )}
           <label className="flex items-start gap-2 font-semibold text-stone-800 cursor-pointer">
@@ -340,7 +361,7 @@ export const CompareChangesModal: React.FC<CompareChangesModalProps> = ({
           </label>
           <DataRuleGate
             issues={gateIssues}
-            reasons={bypassReasons}
+            reasons={effectiveReasons}
             onReasonsChange={setBypassReasons}
           />
           {unackedRegression.length > 0 && (

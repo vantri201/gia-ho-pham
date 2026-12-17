@@ -1,3 +1,5 @@
+import { EXCEL_TEMPLATE_URL, formatIssue, parseGiaPhaRows, readImportFileRows, type ExcelIssue } from '../utils/excelImport';
+import { HelpButton } from './HuongDan';
 import React, { useRef, useState } from 'react';
 import {
   CloudUpload,
@@ -6,10 +8,8 @@ import {
   FileSpreadsheet,
   KeyRound,
   LogOut,
-  Shield,
   Smartphone,
   Upload,
-  UserCheck,
   X,
 } from 'lucide-react';
 import { Member, MemberChange, PendingRequest, UserRole } from '../types/genealogy';
@@ -48,13 +48,15 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 }) => {
   const [password, setPassword] = useState('');
   const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
 
   if (!open) return null;
-
-  const [busy, setBusy] = useState(false);
-  const doLogin = async (asAdmin: boolean) => {
+  // Lệnh 037: một ô mật khẩu, một nút ĐĂNG NHẬP. App tự thử tài khoản
+  // Thành viên rồi Admin; mật khẩu nào khớp vào đúng quyền đó, sai báo chung.
+  const doLogin = async () => {
+    if (busy) return;
     setBusy(true);
-    const matched = await onLogin(password, asAdmin);
+    const matched = await onLogin(password);
     setBusy(false);
     if (!matched) {
       setErr('Mật khẩu không đúng. Vui lòng kiểm tra lại.');
@@ -66,7 +68,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   };
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    void doLogin(false);
+    void doLogin();
   };
 
   return (
@@ -114,7 +116,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
           <div>
             <label className="block font-bold text-stone-700 mb-1">
-              Nhập mật khẩu Thành viên:
+              Nhập mật khẩu Thành viên hoặc Admin:
             </label>
             <PasswordInput
               value={password}
@@ -125,45 +127,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             {err && <p className="text-red-700 font-semibold mt-1.5">{err}</p>}
           </div>
 
-          <div className="grid grid-cols-2 gap-2 text-[11px] text-stone-600 bg-amber-50/70 p-3 rounded-xl border border-amber-200">
-            <div>
-              <strong className="text-stone-900 flex items-center gap-1">
-                <UserCheck className="w-3.5 h-3.5 text-emerald-700" /> Thành viên
-              </strong>
-              <span>Đề xuất sửa/thêm người mới vào hàng chờ duyệt.</span>
-            </div>
-            <div>
-              <strong className="text-stone-900 flex items-center gap-1">
-                <Shield className="w-3.5 h-3.5 text-red-800" /> Admin
-              </strong>
-              <span>Duyệt FIFO, Xuất/Nhập CSV-JSON, Sửa & Nối nhánh.</span>
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-stone-300 font-semibold text-stone-700 hover:bg-stone-100 cursor-pointer"
-            >
-              Đóng
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void doLogin(true)}
-              className="px-4 py-2 rounded-xl border border-red-800 text-red-800 hover:bg-red-50 font-bold cursor-pointer disabled:opacity-50"
-            >
-              Đăng nhập Admin
-            </button>
-            <button
-              type="submit"
-              disabled={busy}
-              className="px-4 py-2 rounded-xl bg-red-800 hover:bg-red-900 text-white font-bold cursor-pointer disabled:opacity-50"
-            >
-              {busy ? 'Đang đăng nhập…' : 'Đăng nhập Thành viên'}
-            </button>
-          </div>
+          {/* 16/12/2026 anh Hán chốt: dưới ô mật khẩu chỉ 1 nút ĐĂNG NHẬP.
+              Mật khẩu của vai trò nào thì vào đúng tư cách đó
+              (loginWithPassword tự thử cả hai, quyền lấy từ app_metadata). */}
+          <button
+            type="submit"
+            disabled={busy}
+            data-nut-dang-nhap
+            className="w-full px-4 py-2.5 rounded-xl bg-red-800 hover:bg-red-900 text-white font-bold cursor-pointer disabled:opacity-50"
+          >
+            {busy ? 'ĐANG ĐĂNG NHẬP…' : 'ĐĂNG NHẬP'}
+          </button>
         </form>
       </div>
     </div>
@@ -194,7 +168,8 @@ interface AdminBackupModalProps {
   recordExport?: (record: ExportRecord) => Promise<void>;
   prepareProposed?: (proposed: Member[], replaceAll: boolean) => Member[];
   /** Kiểm tra mật khẩu Admin (thay toàn bộ phải nhập lại). */
-  onVerifyAdminPassword?: (password?: string) => boolean;
+  /** Lệnh 024: kiểm thật mật khẩu Admin cho bước Thay toàn bộ. */
+  onCheckAdminPassword?: (password?: string) => Promise<boolean>;
   /** Mục 4: ghi lý do xuất bản cuối vào nhật ký (trước khi tải file). */
   onLogFinalExportReasons?: (reasons: FinalExportReason[]) => Promise<void>;
   onClose: () => void;
@@ -217,7 +192,7 @@ export const AdminBackupModal: React.FC<AdminBackupModalProps> = ({
   getLastExportAt,
   recordExport,
   prepareProposed,
-  onVerifyAdminPassword,
+  onCheckAdminPassword,
   onLogFinalExportReasons,
   onClose,
 }) => {
@@ -235,8 +210,13 @@ export const AdminBackupModal: React.FC<AdminBackupModalProps> = ({
     history: MemberChange[];
     historyAvailable: boolean;
     notice?: string;
+    /** Lệnh 013: id người mới nhập Excel chưa có bố (R2 điền sẵn lý do). */
+    unlinkedNewIds?: string[];
     nonce: number;
   } | null>(null);
+  // Lệnh 013 (Excel): hook phải đứng trước câu return bên dưới, kẻo mở hộp là trang trắng.
+  const excelInputRef = useRef<HTMLInputElement>(null);
+  const [excelIssues, setExcelIssues] = useState<{ errors: ExcelIssue[]; warnings: ExcelIssue[] } | null>(null);
 
   if (!open) return null;
 
@@ -304,7 +284,7 @@ export const AdminBackupModal: React.FC<AdminBackupModalProps> = ({
       });
     }
     setStatusMsg(
-      `✅ Đã xuất ${finalReasons ? 'bản cuối ' : ''}${members.length} thành viên ra ${fileName} (23 cột, UTF-8 BOM). ${extras.join(' ')}`.trim(),
+      `✅ Đã xuất ${finalReasons ? 'bản cuối ' : ''}${members.length} thành viên ra ${fileName} (26 cột, UTF-8 BOM). ${extras.join(' ')}`.trim(),
     );
   };
 
@@ -316,6 +296,46 @@ export const AdminBackupModal: React.FC<AdminBackupModalProps> = ({
       'application/json;charset=utf-8;'
     );
     setStatusMsg(`✅ Đã xuất bản sao lưu JSON đầy đủ (${members.length} thành viên).`);
+  };
+
+  // Lệnh 013: nhập gia phả từ file Excel mẫu (cột STT). Chỉ thêm người mới.
+  const handleExcelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBusy(true);
+    setStatusMsg('');
+    setExcelIssues(null);
+    // Nhập Excel luôn là "chỉ thêm": tắt ô "Thay toàn bộ" nếu đang bật.
+    setReplaceAllMode(false);
+    try {
+      const rows = await readImportFileRows(file);
+      const res = parseGiaPhaRows(rows, members);
+      setExcelIssues({ errors: res.errors, warnings: res.warnings });
+      if (res.errors.length > 0) {
+        setStatusMsg(`Chưa nhập được: file có ${res.errors.length} lỗi (chữ đỏ bên dưới). Sửa trong Excel rồi tải lại.`);
+        return;
+      }
+      const base = [...members, ...res.added];
+      const proposed = prepareProposed ? prepareProposed(base, false) : base;
+      setCompareState({
+        current: members,
+        proposed,
+        label: `Nhập Excel "${file.name}" (thêm ${res.added.length} người${res.unlinkedCount ? `, ${res.unlinkedCount} chưa nối` : ''})`,
+        fileName: file.name,
+        history: [],
+        historyAvailable: false,
+        notice: res.warnings.length
+          ? `${res.warnings.length} cảnh báo vàng (vẫn lưu được): ${res.warnings.slice(0, 3).map(formatIssue).join(' | ')}${res.warnings.length > 3 ? ' …' : ''}`
+          : undefined,
+        unlinkedNewIds: res.added.filter((m) => m.vai_tro !== 'vo_dau' && !m.id_bo && m.doi > 1).map((m) => m.id),
+        nonce: Date.now(),
+      });
+    } catch (err: any) {
+      setStatusMsg(`Chưa nhập được: ${err?.message || 'file không đọc được'}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleFileChange = async (
@@ -351,17 +371,42 @@ export const AdminBackupModal: React.FC<AdminBackupModalProps> = ({
       let parsed: Member[];
       let label: string;
       if (format === 'csv') {
-        const { members: parsedRaw, errors, hasIdMeColumn } = parseCSVToMembers(text);
+        const { members: parsedRaw, errors, hasIdMeColumn, present013Columns = [] } = parseCSVToMembers(text);
         if (parsedRaw.length === 0) {
           throw new Error(errors[0] || 'File CSV không có dòng dữ liệu hợp lệ.');
         }
         parsed = preserveMothers(parsedRaw, !hasIdMeColumn);
+        // Lệnh 013: file cũ 23 cột không có biệt danh / nơi an táng / link bản đồ
+        // → giữ nguyên giá trị đang có, không xoá trắng.
+        const missing013 = (['biet_danh', 'noi_an_tang', 'link_ban_do'] as const).filter((c) => !present013Columns.includes(c));
+        if (missing013.length > 0) {
+          const curById = new Map(members.map((m) => [m.id, m]));
+          parsed = parsed.map((m) => {
+            const cur = curById.get(m.id);
+            if (!cur) return m;
+            const keep: Partial<Member> = {};
+            for (const c of missing013) keep[c] = cur[c] ?? '';
+            return { ...m, ...keep };
+          });
+        }
         label = `Nhập file CSV "${file.name}" (${parsed.length} thành viên)${hasIdMeColumn ? '' : ' — file cũ 22 cột, giữ nguyên thông tin mẹ'}`;
       } else {
         const { members: parsedRaw } = parseBackupJson(text);
         const hasIdMe = parsedRaw.some((m) => Object.prototype.hasOwnProperty.call(m, 'id_me'));
         // Luôn giữ trạng thái xác nhận hiện tại (file sao lưu cũ chưa có).
         parsed = preserveMothers(parsedRaw, !hasIdMe);
+        // Lệnh 013: bản sao lưu cũ chưa có 3 trường mới → giữ giá trị đang có.
+        {
+          const curById = new Map(members.map((m) => [m.id, m]));
+          parsed = parsed.map((m) => {
+            const cur = curById.get(m.id);
+            const fill: Partial<Member> = {};
+            for (const c of ['biet_danh', 'noi_an_tang', 'link_ban_do'] as const) {
+              if (m[c] === undefined || m[c] === null) fill[c] = cur?.[c] ?? '';
+            }
+            return Object.keys(fill).length ? { ...m, ...fill } : m;
+          });
+        }
         label = `Khôi phục JSON "${file.name}" (${parsed.length} thành viên)`;
       }
 
@@ -440,7 +485,7 @@ export const AdminBackupModal: React.FC<AdminBackupModalProps> = ({
           <div>
             <h2 className="font-bold text-base">Độc Quyền Admin: Xuất / Nhập CSV & Sao Lưu JSON</h2>
             <p className="text-xs text-amber-200/85">
-              Đúng chuẩn 23 cột UTF-8 BOM mở trực tiếp trên Microsoft Excel không lỗi dấu
+              Đúng chuẩn 26 cột UTF-8 BOM mở trực tiếp trên Microsoft Excel không lỗi dấu
             </p>
           </div>
           <button
@@ -493,7 +538,7 @@ export const AdminBackupModal: React.FC<AdminBackupModalProps> = ({
                 className="p-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold flex items-center justify-center gap-2 cursor-pointer shadow-2xs"
               >
                 <FileSpreadsheet className="w-4 h-4" />
-                Xuất CSV 23 cột (Excel)
+                Xuất CSV 26 cột (Excel)
               </button>
               <button
                 type="button"
@@ -508,7 +553,7 @@ export const AdminBackupModal: React.FC<AdminBackupModalProps> = ({
 
           <FinalExportSection
             members={members}
-            buttonLabel="Xuất bản cuối (CSV 23 cột)"
+            buttonLabel="Xuất bản cuối (CSV 26 cột)"
             editorName={editorName}
             onEditorNameChange={onEditorNameChange}
             onProceed={async (reasons) => {
@@ -538,6 +583,51 @@ export const AdminBackupModal: React.FC<AdminBackupModalProps> = ({
                 hình So sánh (cờ đỏ Lùi phiên bản nếu file trả lại giá trị cũ). Xuất CSV kèm
                 thay-doi-tu-ban-truoc.csv + nhat-ky-sua.csv.
               </p>
+            </div>
+
+            <div className="p-3 rounded-xl border border-sky-300 bg-sky-50 space-y-2">
+              <div className="font-bold text-sm text-sky-950 flex items-center gap-1">
+                Nhập gia phả từ Excel (file mẫu có cột STT)
+                <HelpButton topic="nhap_excel" />
+              </div>
+              <p className="text-sm text-sky-950/90">
+                Chỉ thêm người mới, không sửa và không xoá ai đã có. Xem lại ở màn hình So sánh trước khi lưu.
+              </p>
+              <input
+                ref={excelInputRef}
+                type="file"
+                accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
+                onChange={handleExcelFile}
+                className="hidden"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <a
+                  href={EXCEL_TEMPLATE_URL}
+                  download="mau-nhap-gia-pha.xlsx"
+                  className="min-h-[44px] p-2.5 rounded-xl border border-sky-400 bg-white hover:bg-sky-100 text-sky-950 font-bold flex items-center justify-center gap-1.5 text-sm"
+                >
+                  <Download className="w-4 h-4" /> Tải file mẫu
+                </a>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => excelInputRef.current?.click()}
+                  className="min-h-[44px] p-2.5 rounded-xl bg-sky-700 hover:bg-sky-800 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1.5 text-sm cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" /> Chọn file Excel đã điền
+                </button>
+              </div>
+              {excelIssues && (excelIssues.errors.length > 0 || excelIssues.warnings.length > 0) ? (
+                <div className="max-h-48 overflow-y-auto rounded-lg bg-white border border-stone-200 p-2 space-y-1 text-sm">
+                  {excelIssues.errors.slice(0, 50).map((x, i) => (
+                    <div key={`e${i}`} className="text-rose-700 font-semibold">• {formatIssue(x)}</div>
+                  ))}
+                  {excelIssues.errors.length > 50 ? <div className="text-rose-700">… và {excelIssues.errors.length - 50} lỗi nữa.</div> : null}
+                  {excelIssues.warnings.slice(0, 50).map((x, i) => (
+                    <div key={`w${i}`} className="text-amber-800">• {formatIssue(x)}</div>
+                  ))}
+                </div>
+              ) : null}
             </div>
 
             <label className="flex items-center gap-2 text-stone-700 cursor-pointer">
@@ -575,7 +665,7 @@ export const AdminBackupModal: React.FC<AdminBackupModalProps> = ({
                 onClick={() => csvInputRef.current?.click()}
                 className="p-2.5 rounded-xl border-2 border-dashed border-emerald-400 bg-emerald-50/60 hover:bg-emerald-100 text-emerald-950 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Upload className="w-4 h-4" /> Nhập từ file CSV (23 cột)
+                <Upload className="w-4 h-4" /> Nhập từ file CSV (26 cột)
               </button>
               <button
                 type="button"
@@ -607,8 +697,16 @@ export const AdminBackupModal: React.FC<AdminBackupModalProps> = ({
           history={compareState.history}
           historyAvailable={compareState.historyAvailable}
           notice={compareState.notice}
+          defaultBypassReason={
+            compareState.unlinkedNewIds?.length
+              ? (issue) =>
+                  issue.rule === 'R2' && compareState.unlinkedNewIds!.includes(issue.memberId) && /chưa nối bố/.test(issue.message)
+                    ? 'Nhập Excel: chưa biết bố, để ở hàng Chưa nối'
+                    : ''
+              : undefined
+          }
           requireAdminPassword={replaceAllMode}
-          onVerifyAdminPassword={onVerifyAdminPassword}
+          onCheckAdminPassword={onCheckAdminPassword}
           onCancel={() => {
             setCompareState(null);
             setStatusMsg('Đã hủy nhập file — không ghi thay đổi nào.');

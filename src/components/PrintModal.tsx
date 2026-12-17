@@ -4,9 +4,13 @@ import type { AppSettings, Member } from '../types/genealogy';
 import { checkStatsConsistency, computeDataStats } from '../utils/dataRules.mjs';
 import { supabase } from '../lib/supabase';
 import { FinalExportSection, type FinalExportReason } from './FinalExportSection';
+import { isMobileOrIOS, MOBILE_EXPORT_WARNING } from '../utils/device';
 import {
+  canvasToJpegBlob,
   countScopeMembers,
-  downloadCanvasPng,
+  downloadBlob,
+  PRINT_EXPORT_FALLBACK_WIDTH,
+  PRINT_EXPORT_WIDTH,
   filterMembersForScope,
   findNameMatches,
   hardPrintPlanInfo,
@@ -49,13 +53,13 @@ const PRINT_CHOICES: { id: PrintChoice; title: string; desc: string; fileName: s
     id: 'hard',
     title: 'Xuất bản in gia phả',
     desc: 'Hàng ngang mỗi đời một hàng, line đỏ/xanh không chồng — in cứng treo nhà thờ họ, khổ 120×240',
-    fileName: 'ban-in-gia-pha-120x240.png',
+    fileName: 'ban-in-gia-pha-120x240.jpg',
   },
   {
     id: 'poster',
     title: 'Xuất phả đồ trực quan',
     desc: 'Xếp theo cành, cha nằm giữa trên các con — xem trực quan, khổ 120×240',
-    fileName: 'pha-do-truc-quan-120x240.png',
+    fileName: 'pha-do-truc-quan-120x240.jpg',
   },
 ];
 
@@ -67,6 +71,10 @@ function formatEditionDate(iso: string): string {
   )}/${d.getFullYear()} ${String(d.getHours()).padStart(2, '0')}:${String(
     d.getMinutes(),
   ).padStart(2, '0')}`;
+}
+
+function formatMb(bytes: number): string {
+  return `${(bytes / 1048576).toFixed(1).replace('.', ',')}MB`;
 }
 
 export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdmin, editorName = '', onEditorNameChange, onLogFinalExport }: Props) {
@@ -84,6 +92,7 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
     { kind: 'idle' } | { kind: 'loading' } | { kind: 'ready'; width: number; height: number; people: number } | { kind: 'error'; message: string }
   >({ kind: 'idle' });
   const [downloading, setDownloading] = useState(false);
+  const onMobile = useMemo(() => isMobileOrIOS(), []);
   const [downloadMsg, setDownloadMsg] = useState('');
   const [editions, setEditions] = useState<PrintEdition[]>([]);
   const [editionsNote, setEditionsNote] = useState('');
@@ -187,12 +196,35 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
     };
   }, [open, scope, scopeKind, branchRootId, members, avatarUrls, calligraphyLeft, calligraphyRight, printChoice]);
 
-  const handleDownload = async () => {
-    // Lệnh 011 bước 2: canvas 9600×4800 điện thoại không tạo được.
-    if (window.innerWidth < 768) {
-      setDownloadMsg(`${choiceInfo.title}: Hãy xuất bản in trên máy tính (ảnh khổ lớn 9600×4800px). Điện thoại chỉ xem trước được.`);
-      return;
+
+  // Anh Hán 16/12/2026: điện thoại và máy tính đều xuất khổ đầy đủ
+  // 9600×4800, JPEG 0,98 (~10MB) cho nét. Máy yếu vẽ/nén lỗi ở khổ đầy
+  // đủ thì tự thử lại 7200×3600 (vẫn nét hơn hẳn bản 4800 cũ).
+  const renderAndEncode = async (
+    render: typeof renderPosterCanvas,
+    scopeMembers: Member[],
+  ) => {
+    let lastErr: unknown;
+    for (const targetWidth of [PRINT_EXPORT_WIDTH, PRINT_EXPORT_FALLBACK_WIDTH]) {
+      try {
+        const r = await render(scopeMembers, {
+          targetWidth,
+          calligraphyLeft,
+          calligraphyRight,
+          ten_ho: settings?.ten_ho,
+          cau_doi_trai: settings?.cau_doi_trai,
+          cau_doi_phai: settings?.cau_doi_phai,
+        });
+        const blob = await canvasToJpegBlob(r.canvas);
+        return { blob, label: r.label, width: r.canvas.width, height: r.canvas.height };
+      } catch (err) {
+        lastErr = err;
+      }
     }
+    throw lastErr instanceof Error ? lastErr : new Error('Không vẽ được ảnh in.');
+  };
+
+  const handleDownload = async () => {
     setDownloading(true);
     setDownloadMsg('');
     try {
@@ -210,19 +242,13 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
         );
         return;
       }
-      const res = await (printChoice === 'hard' ? renderHardPrintCanvas : renderPosterCanvas)(
+      const enc = await renderAndEncode(
+        printChoice === 'hard' ? renderHardPrintCanvas : renderPosterCanvas,
         scopeMembers,
-        { calligraphyLeft, calligraphyRight , ten_ho: settings?.ten_ho, cau_doi_trai: settings?.cau_doi_trai, cau_doi_phai: settings?.cau_doi_phai },
-      ).then((r) => ({
-        canvas: r.canvas,
-        fileName: choiceInfo.fileName,
-        label: r.label,
-        width: r.canvas.width,
-        height: r.canvas.height,
-        peopleCount: scopeMembers.length,
-      }));
-      downloadCanvasPng(res.canvas, res.fileName);
-      setDownloadMsg(`Đã tải ảnh ${res.fileName} (${res.width}×${res.height}px, ${res.peopleCount} người).`);
+      );
+      const res = { ...enc, fileName: choiceInfo.fileName, peopleCount: scopeMembers.length };
+      downloadBlob(res.blob, res.fileName);
+      setDownloadMsg(`Đã tải ảnh ${res.fileName} (${res.width}×${res.height}px, ${formatMb(res.blob.size)}, ${res.peopleCount} người).`);
       if (supabase) {
         const { error } = await supabase.from('print_editions').insert({
           scope_kind: scope.kind,
@@ -248,7 +274,7 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
   };
 
 
-  // Mục 4: xuất bản cuối = PNG đủ đời qua cổng xác nhận (lý do từng
+  // Mục 4: xuất bản cuối = JPEG đủ đời qua cổng xác nhận (lý do từng
   // người chưa xác nhận ghi vào nhật ký + exports trước khi tải ảnh).
   const handleFinalExport = async (reasons: FinalExportReason[]) => {
     const finalScope: PrintScope = { kind: 'all' };
@@ -262,24 +288,15 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
     if (r8Issues.length > 0) {
       throw new Error(`Chặn in (R8): ${r8Issues.map((i) => i.message).join(' ')}`);
     }
-    const res = await renderPosterCanvas(scopeMembers, {
-      calligraphyLeft,
-      calligraphyRight,
-    }).then((r) => ({
-      canvas: r.canvas,
-      fileName: 'pha-do-truc-quan-120x240.png',
-      label: r.label,
-      width: r.canvas.width,
-      height: r.canvas.height,
-      peopleCount: scopeMembers.length,
-    }));
+    const enc = await renderAndEncode(renderPosterCanvas, scopeMembers);
+    const res = { ...enc, peopleCount: scopeMembers.length };
     const d = new Date();
     const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-    const fileName = `gia-pha-mau-ban-cuoi-${ymd}.png`;
+    const fileName = `gia-pha-mau-ban-cuoi-${ymd}.jpg`;
     if (onLogFinalExport) await onLogFinalExport(reasons, fileName);
-    downloadCanvasPng(res.canvas, fileName);
+    downloadBlob(res.blob, fileName);
     setDownloadMsg(
-      `Đã tải bản cuối ${fileName} (${res.width}×${res.height}px, ${res.peopleCount} người).`,
+      `Đã tải bản cuối ${fileName} (${res.width}×${res.height}px, ${formatMb(res.blob.size)}, ${res.peopleCount} người).`,
     );
     if (supabase) {
       const { error } = await supabase.from('print_editions').insert({
@@ -326,12 +343,20 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
           {/* B1 — Chọn phạm vi + xem trước + tải ảnh */}
           <section>
             <h3 className="font-bold text-stone-800 mb-2 flex items-center gap-2">
-              <ImageIcon className="w-4 h-4 text-red-800" /> 1. Xuất ảnh PNG khổ 120×240
+              <ImageIcon className="w-4 h-4 text-red-800" /> 1. Xuất ảnh JPEG khổ 120×240 nét cao (~10MB)
             </h3>
             <p className="text-sm text-stone-600 mb-3">
               Ảnh khổ 120×240 đủ đời, nền rồng + chiếu thư, chồng đỏ, vợ đen,
               con gái xanh. Chọn một trong hai bản dưới đây để mang ra tiệm in khổ lớn.
             </p>
+            {onMobile && (
+              <div
+                role="alert"
+                className="mb-3 rounded-xl border-2 border-amber-500 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+              >
+                <b>Lưu ý khi xuất trên điện thoại:</b> {MOBILE_EXPORT_WARNING}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-2 mb-3">
               {PRINT_CHOICES.map((opt) => (
                 <button
@@ -361,7 +386,13 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
                 </div>
               )}
               {previewState.kind === 'error' && (
-                <div className="p-8 text-center text-sm text-red-700">{previewState.message}</div>
+                <div className="p-6 text-center">
+                  {/* 028: ô này là chỗ xem trước; cây không vừa khổ thì không vẽ được ảnh */}
+                  <div className="text-sm font-semibold text-red-800">
+                    Chưa xem trước được: {previewState.message.includes('không vừa') ? 'cây chưa vừa khổ 120×240.' : 'vẽ ảnh bị lỗi.'}
+                  </div>
+                  <div className="text-xs text-red-700 mt-2">{previewState.message}</div>
+                </div>
               )}
               <canvas
                 ref={previewRef}
@@ -381,7 +412,7 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
               className="mt-3 px-4 py-2 rounded-xl bg-red-800 hover:bg-red-900 disabled:opacity-50 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
             >
               <Download className="w-4 h-4" />
-              {downloading ? 'Đang vẽ ảnh…' : `Tải ảnh PNG — ${choiceInfo.fileName}`}
+              {downloading ? 'Đang vẽ ảnh…' : `Tải ảnh JPEG — ${choiceInfo.fileName}`}
             </button>
             {downloadMsg && (
               <div className="text-sm text-stone-700 mt-2">{downloadMsg}</div>
@@ -393,7 +424,7 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
           {isAdmin && onEditorNameChange && (
             <FinalExportSection
               members={members}
-              buttonLabel="Xuất bản cuối (PNG đủ đời)"
+              buttonLabel="Xuất bản cuối (JPEG đủ đời)"
               editorName={editorName}
               onEditorNameChange={onEditorNameChange}
               onProceed={handleFinalExport}

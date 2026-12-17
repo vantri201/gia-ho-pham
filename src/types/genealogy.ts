@@ -22,7 +22,14 @@ export const CSV_COLUMNS = [
   'ghi_chu',
   'chua_xac_minh',
   'id_me',
+  // Lệnh 013 (15/12/2026): 3 cột mới, đặt cuối để file CSV 23 cột cũ vẫn nhập được.
+  'biet_danh',
+  'noi_an_tang',
+  'link_ban_do',
 ] as const;
+
+/** Lệnh 013: các cột mới, file cũ thiếu vẫn nhập được (để trống). */
+export const OPTIONAL_CSV_COLUMNS = ['id_me', 'biet_danh', 'noi_an_tang', 'link_ban_do'] as const;
 
 export type CsvColumnKey = (typeof CSV_COLUMNS)[number];
 
@@ -66,6 +73,12 @@ export interface Member {
   chua_xac_minh: boolean;
   /** Mã mẹ (id_me): vợ của bố, hoặc mẹ con_gai trong trường hợp nối theo mẹ. Trống = chưa gán/chưa rõ. */
   id_me: string;
+  /** Lệnh 013: tên thường gọi / tên tự / tên ở nhà. Tìm kiếm được. */
+  biet_danh: string;
+  /** Lệnh 013: nơi an táng (người đã mất). */
+  noi_an_tang: string;
+  /** Lệnh 013: link bản đồ vị trí mộ (chỉ https://). */
+  link_ban_do: string;
   /** Mục 4: xác nhận cả họ. Khác chua_xac_minh (dấu "?" trên cây/in). */
   xac_nhan: XacNhanStatus;
   /** Admin đã duyệt da_xac_nhan (trống nếu chưa). */
@@ -99,6 +112,9 @@ export interface NewMemberInput {
   ghi_chu: string;
   chua_xac_minh: boolean;
   id_me: string;
+  biet_danh?: string;
+  noi_an_tang?: string;
+  link_ban_do?: string;
 }
 
 export interface ImportResult {
@@ -153,7 +169,8 @@ export interface AppSettings {
 }
 
 /** Bản Nâng cấp: ảnh đại diện / ảnh tư liệu / ghi âm của một người (bảng member_media). */
-export type MemberMediaKind = 'avatar' | 'photo' | 'audio';
+/** Lệnh 013: 'mo' = ảnh mộ. Lệnh 024: tối đa 2 ảnh/người (Ảnh mộ, Ảnh bia mộ). */
+export type MemberMediaKind = 'avatar' | 'photo' | 'audio' | 'mo';
 
 export interface MemberMedia {
   id: string;
@@ -162,6 +179,10 @@ export interface MemberMedia {
   url: string;
   caption: string;
   created_at: string;
+  /** Lệnh 031: thành viên đề xuất xóa ảnh (ảnh mộ, ảnh đại diện) — tên người đề xuất, rỗng = không chờ xóa. */
+  xoa_de_xuat_boi?: string;
+  /** Lệnh 031: lúc gửi đề xuất xóa. */
+  xoa_de_xuat_luc?: string;
 }
 
 /** Bản Nâng cấp: bài ký ức / lời kể của một người (bảng member_stories). */
@@ -190,6 +211,22 @@ export interface UndoAction {
   previousMembers: Member[];
 }
 
+/**
+ * Lệnh 025: 5 trường nghề nghiệp/học vị không hiện và không nhập trên giao diện
+ * nữa. Dữ liệu cũ vẫn giữ trong DB, file sao lưu và CSV (không đổi cấu trúc).
+ */
+export const HIDDEN_PROFILE_FIELDS: readonly CsvColumnKey[] = [
+  'nghe_nghiep', 'noi_cong_tac', 'hoc_vi', 'hoc_ham', 'giai_thuong',
+];
+export const isHiddenProfileField = (col: string) =>
+  (HIDDEN_PROFILE_FIELDS as readonly string[]).includes(col);
+/** "Thông tin nhà chồng" chỉ dành cho con gái trong họ (không nam, không con dâu). */
+export const showsHusbandInfo = (m: { vai_tro: string }) => m.vai_tro === 'con_gai';
+/** Lệnh 025: SĐT và địa chỉ cư trú chỉ cho người còn sống; người đã mất ẩn ô, dữ liệu cũ giữ nguyên. */
+export const CONTACT_FIELDS: readonly CsvColumnKey[] = ['so_dien_thoai', 'dia_chi'];
+export const isContactField = (col: string) => (CONTACT_FIELDS as readonly string[]).includes(col);
+export const showsContactInfo = (m: { trang_thai?: string | null }) => m.trang_thai !== 'da_mat';
+
 export const FIELD_LABELS: Record<CsvColumnKey, string> = {
   id: 'Hồ sơ',
   ho_ten: 'Họ và tên',
@@ -200,8 +237,9 @@ export const FIELD_LABELS: Record<CsvColumnKey, string> = {
   id_chong: 'Chồng',
   thu_tu: 'Thứ tự',
   trang_thai: 'Trạng thái',
-  nam_sinh: 'Năm / Ngày sinh',
-  ngay_mat: 'Ngày / Năm mất',
+  // Lệnh 028: gia phả chỉ cần năm sinh, năm mất (ngày giỗ ở ô riêng).
+  nam_sinh: 'Năm sinh',
+  ngay_mat: 'Năm mất',
   ngay_gio_am: 'Ngày giỗ Âm lịch (DD/MM)',
   thong_tin_chong: 'Thông tin nhà chồng (với con gái)',
   nghe_nghiep: 'Nghề nghiệp',
@@ -214,6 +252,9 @@ export const FIELD_LABELS: Record<CsvColumnKey, string> = {
   ghi_chu: 'Ghi chú',
   chua_xac_minh: 'Chưa xác minh (hiện dấu "?")',
   id_me: 'Mẹ',
+  biet_danh: 'Biệt danh (tên thường gọi)',
+  noi_an_tang: 'Nơi an táng',
+  link_ban_do: 'Link Google Maps vị trí mộ',
 };
 
 export const VAI_TRO_LABELS: Record<VaiTro, string> = {

@@ -1,12 +1,20 @@
 import React from 'react';
 
 /** Ba thao tác mở/thu cây — trạng thái nằm trong OrgChartCanvas, App gọi qua đây. */
-export type TreeDisplayMode = 'default' | 'all' | 'collapsed';
+export type TreeDisplayMode = 'default' | 'all' | 'collapsed' | 'single';
 
 export interface TreeControlActions {
   expandDefault: () => void;
   expandAll: () => void;
   collapseTop: () => void;
+  /** Chỉ hiển thị đúng một đời được chọn. */
+  showSingleGeneration?: (doi: number) => void;
+  /** Các đời có trong dữ liệu để chọn (1–9). */
+  generations?: number[];
+  /** Số người từng đời, hiện kèm nút để kiểm chứng đủ người. */
+  generationCounts?: Record<number, number>;
+  /** Đời đang xem riêng khi activeMode='single'. */
+  singleDoi?: number | null;
   /** Thao tác vừa bấm — một nguồn duy nhất để highlight đúng nút ở mọi breakpoint. */
   activeMode?: TreeDisplayMode;
 }
@@ -20,7 +28,7 @@ interface TreeDisplayControlsProps {
 }
 
 /**
- * Chú giải màu + nút Đời 1–4 / Mở hết / Thu gọn.
+ * Chú giải màu + nút Đời 1–4 / Mở hết / Thu gọn / chọn xem chỉ 1 đời.
  * Một component duy nhất cho mọi breakpoint để không nhân đôi logic.
  */
 export const TreeDisplayControls: React.FC<TreeDisplayControlsProps> = ({
@@ -47,6 +55,11 @@ export const TreeDisplayControls: React.FC<TreeDisplayControlsProps> = ({
   const activeMode = actions?.activeMode ?? 'default';
   const btnClass = (mode: TreeDisplayMode) =>
     `${btnBase} ${activeMode === mode ? btnPrimary : btnPlain}`;
+  // Đủ mọi đời 1..max (tối thiểu 1–9): không phụ thuộc danh sách truyền vào
+  // có bị thiếu đời nào không. Hiện nút bấm từng đời thay ô xổ xuống —
+  // danh sách xổ trên điện thoại/tablet bị cắt, người dùng không thấy đủ các đời.
+  const maxDoi = Math.max(9, ...(actions?.generations ?? []));
+  const generations = Array.from({ length: maxDoi }, (_, i) => i + 1);
 
   return (
     <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -77,7 +90,7 @@ export const TreeDisplayControls: React.FC<TreeDisplayControlsProps> = ({
         Con gái
       </span>
       <span className={`hidden sm:inline ${dot}`}>|</span>
-      <div className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center gap-1">
         <button
           type="button"
           onClick={run(actions?.expandDefault)}
@@ -96,6 +109,26 @@ export const TreeDisplayControls: React.FC<TreeDisplayControlsProps> = ({
         >
           Mở hết
         </button>
+        <span className={`font-bold ${onHeader ? legendText : 'text-red-900'}`}>1 đời:</span>
+        {generations.map((d) => {
+          const active = activeMode === 'single' && actions?.singleDoi === d;
+          return (
+            <button
+              key={d}
+              type="button"
+              aria-pressed={active}
+              aria-label={`Chỉ hiển thị Đời ${d}`}
+              title={`Chỉ hiển thị Đời ${d}`}
+              onClick={() => {
+                actions?.showSingleGeneration?.(d);
+                onAction?.();
+              }}
+              className={`${btnBase} ${active ? btnPrimary : btnPlain} ${onHeader ? 'min-h-8 px-2.5' : 'min-h-11 px-3'}`}
+            >
+              Đời {d}{actions?.generationCounts?.[d] ? ` (${actions.generationCounts[d]})` : ''}
+            </button>
+          );
+        })}
         <button
           type="button"
           onClick={run(actions?.collapseTop)}

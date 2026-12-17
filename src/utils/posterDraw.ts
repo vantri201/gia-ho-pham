@@ -2,8 +2,30 @@
 // duyệt (printExport.renderPosterCanvas) và script xuất PNG bằng Node
 // (@napi-rs/canvas) để hai đường vẽ giống hệt nhau. Lệnh CL 011 lần 3.
 import type { Member } from '../types/genealogy';
-import { POSTER_MM, POSTER_TITLE_ZONE, POSTER_COUPLET_ZONE, type PosterLayout } from './posterLayout';
+import { POSTER_MM, POSTER_TITLE_ZONE, POSTER_COUPLET_ZONE, GEN_LABEL, type PosterLabel, type PosterLayout } from './posterLayout';
 import { POSTER_FONTS } from './posterFonts';
+
+/** Nhãn đời ô ngang "ĐỜI N" một dòng, chữ trắng căn giữa nền đỏ (lệnh 023). */
+export function drawGenLabel(ctx: CanvasRenderingContext2D, label: PosterLabel) {
+  const w = label.w ?? GEN_LABEL.w, h = label.h ?? GEN_LABEL.h, r = GEN_LABEL.radiusMm;
+  const x = label.cx - w / 2, y = label.cy - h / 2;
+  ctx.save();
+  ctx.fillStyle = '#b91c1c';
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `800 ${GEN_LABEL.fontMm}px "Be Vietnam Pro"`;
+  ctx.fillText(`ĐỜI ${label.doi}`, label.cx, label.cy + GEN_LABEL.fontMm * 0.04);
+  ctx.restore();
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Ctx = any;
@@ -11,11 +33,16 @@ type Ctx = any;
 
 // Tiêu đề trên dải chiếu thư đỏ của ảnh nền không chữ: vẽ chữ vàng
 // "GIA PHẢ DÒNG TỘC HỌ <họ của Cụ Tổ>" để bản chia sẻ không trống tên họ.
-export interface PosterTextSettings { ten_ho?: string; cau_doi_trai?: string; cau_doi_phai?: string }
+export interface PosterTextSettings {
+  ten_ho?: string; cau_doi_trai?: string; cau_doi_phai?: string;
+  /** Lệnh 032: khung in đã có sẵn chữ cuộn thư + câu đối (khung Gemini của -Ocach) thì không vẽ chữ đè. */
+  khungCoSanChu?: boolean;
+}
 export const DEFAULT_COUPLET_LEFT = 'Phúc Đức Tổ Tiên Gieo Trồng Từ Kiếp Trước';
 export const DEFAULT_COUPLET_RIGHT = 'Nhân Tâm Con Cháu Bồi Đắp Mãi Về Sau';
 // Ảnh nền trống chữ (017): app tự viết cuộn thư + câu đối đúng vị trí cuộn thư và cột câu đối.
 export function drawPosterTitle(ctx: Ctx, members: Member[], text?: PosterTextSettings) {
+  if (text?.khungCoSanChu) return;
   const root = [...members].sort((a, b) => a.doi - b.doi)[0];
   const surname = (text?.ten_ho?.trim() || (root?.ho_ten ?? '').trim().split(/\s+/)[0] || '').toUpperCase();
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#7f1d1d';
@@ -53,6 +80,19 @@ export function drawPosterTitle(ctx: Ctx, members: Member[], text?: PosterTextSe
   couplet(leftWords, POSTER_COUPLET_ZONE.leftCx);
   couplet(rightWords, POSTER_COUPLET_ZONE.rightCx);
   ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+}
+
+/**
+ * Ngăn của từng người trong khối ghép dọc (anh Hán 16/12/2026: vạch mờ
+ * chia ngăn từng người, vạch phải chuẩn). Mỗi người một ngăn cao đúng
+ * phần tự nhiên của mình, cách nhau khe 2mm; vạch chia nằm chính giữa
+ * khe (personTops[i] − 1), không cắt chữ người trên/người dưới.
+ */
+export function blockPersonSlots(box: { y: number; h: number; personTops: number[] }) {
+  return box.personTops.map((top, i) => {
+    const bottom = i + 1 < box.personTops.length ? box.personTops[i + 1] - 2 : box.y + box.h;
+    return { top, height: bottom - top, dividerY: i > 0 ? top - 1 : null };
+  });
 }
 
 export function drawPoster(
@@ -102,34 +142,47 @@ export function drawPoster(
     ctx.rect(box.x, box.y, box.w, box.h);
     ctx.fill();
     ctx.stroke();
+    // Khối ghép: vạch mờ chia ngăn từng người, nằm giữa khe 2mm giữa
+    // hai ngăn (blockPersonSlots). Chữ vẽ riêng trong ngăn của từng
+    // người, căn giữa ngăn — trước đây vẽ dồn một mạch nên chữ trôi
+    // lên trên, vạch càng xuống càng lệch cắt vào tên, đáy ô thừa trống.
+    const slots = blockPersonSlots(box);
     if (box.kind === 'block') {
-      ctx.strokeStyle = '#d6d3d1';
-      ctx.lineWidth = 0.35;
-      for (let i = 1; i < box.personTops.length; i++) {
-        const y = box.personTops[i] - 1;
+      ctx.strokeStyle = '#b8ab98';
+      ctx.lineWidth = 0.4;
+      for (const slot of slots) {
+        if (slot.dividerY === null) continue;
         ctx.beginPath();
-        ctx.moveTo(box.x + 1, y);
-        ctx.lineTo(box.x + box.w - 1, y);
+        ctx.moveTo(box.x + 1, slot.dividerY);
+        ctx.lineTo(box.x + box.w - 1, slot.dividerY);
         ctx.stroke();
       }
     }
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
-    let cursor = box.y + 2; // đệm trên 2mm khớp linesHeightMm
-    for (const line of box.textLines) {
-      cursor += line.gapBeforeMm;
-      const person = byId.get(line.memberId);
-      const color =
-        line.kind === 'placeholder' ? '#e60000'
-        : line.kind === 'wife' ? '#1c1917'
-        : person?.vai_tro === 'con_gai' ? '#0000cc'
-        : line.kind === 'life' && person?.vai_tro === 'vo_dau' ? '#1c1917'
-        : '#e60000';
-      mmFont(fontSpec.weight, line.fontMm);
-      ctx.fillStyle = color;
-      ctx.fillText(line.text, box.x + box.w / 2, cursor + line.fontMm * fontSpec.capHeightEm + line.fontMm * 0.12);
-      cursor += line.fontMm * 1.25;
-    }
+    const personLines = box.persons.map((person) => {
+      const ids = new Set([person.member.id, ...person.wives.map((w) => w.id)]);
+      return box.textLines.filter((l) => ids.has(l.memberId));
+    });
+    personLines.forEach((lines, i) => {
+      const slot = slots[i] ?? { top: box.y, height: box.h };
+      const totalH = lines.reduce((s, l) => s + (l.lineHeightMm ?? l.fontMm * 1.25) + l.gapBeforeMm, 0);
+      let cursor = slot.top + Math.max(2, (slot.height - totalH) / 2);
+      for (const line of lines) {
+        cursor += line.gapBeforeMm;
+        const person = byId.get(line.memberId);
+        const color =
+          line.kind === 'placeholder' || line.kind === 'martyr' ? '#e60000'
+          : line.kind === 'wife' || line.kind === 'note' ? '#1c1917'
+          : person?.vai_tro === 'con_gai' ? '#0000cc'
+          : line.kind === 'life' && person?.vai_tro === 'vo_dau' ? '#1c1917'
+          : '#e60000';
+        mmFont(fontSpec.weight, line.fontMm);
+        ctx.fillStyle = color;
+        ctx.fillText(line.text, box.x + box.w / 2, cursor + line.fontMm * fontSpec.capHeightEm + line.fontMm * 0.12);
+        cursor += (line.lineHeightMm ?? line.fontMm * 1.25);
+      }
+    });
     ctx.textAlign = 'left';
   }
 
@@ -148,22 +201,11 @@ export function drawPoster(
     ctx.fillText(String(badge.doi), badge.cx, badge.cy + 1.52);
   }
 
-  // Nhãn đời: toạ độ từ posterLayout (đã tránh chồng ô/line, script kiểm
-  // kiem-pha-do kiểm cùng toạ độ này).
-  ctx.textAlign = 'center';
-  for (const label of layout.labels) {
-    const { cx, cy } = label;
-    ctx.fillStyle = '#b91c1c';
-    ctx.beginPath();
-    ctx.arc(cx, cy, label.r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    mmFont(700, 4.2, 'Be Vietnam Pro');
-    ctx.fillText('ĐỜI', cx, cy - 0.5);
-    mmFont(800, 7, 'Be Vietnam Pro');
-    ctx.fillText(String(label.doi), cx, cy + 6.5);
-  }
+  // Nhãn đời ô ngang: toạ độ từ posterLayout (đã tránh chồng ô/line,
+  // script kiem-pha-do kiểm cùng toạ độ này).
+  for (const label of layout.labels) drawGenLabel(ctx, label);
   ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
 
   // Chân trang trong khung, phía trên viền hoa văn.
   mmFont(600, 5.5, 'Be Vietnam Pro');

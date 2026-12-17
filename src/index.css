@@ -10,6 +10,11 @@
     font-family: 'Be Vietnam Pro', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
     background-color: #f7ead0;
   }
+  /* Lệnh 023: iPhone tự phóng chữ khi xoay ngang làm tên tràn khung — tắt. */
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
 }
 
 /* Heritage display font for names / titles (Vietnamese diacritics supported) */
@@ -19,6 +24,21 @@
   font-family: 'Be Vietnam Pro', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
 }
 
+/* Lệnh 023 — chữ hoa có dấu chồng (Ễ, Ỗ, Ự, Ẫ…) cao hơn dòng chữ. Ô cắt
+   "…" (overflow hidden) cắt luôn đầu dấu, nên "NGUYỄN" thành "NGUYÊN" —
+   rõ nhất trên iPhone (phông dự phòng của iOS có dấu cao hơn). Hai lớp dưới
+   cắt "…" theo chiều ngang nhưng chừa 0,35em phía trên/dưới cho dấu: đệm
+   trong vùng cắt, bù lề âm để dòng không cao thêm. */
+.truncate-vn,
+.ten-vn {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-block: 0.35em;
+  margin-block: -0.35em;
+}
 /* Custom slim scrollbars for genealogy drawers and Excel table */
 ::-webkit-scrollbar {
   width: 7px;
@@ -51,6 +71,16 @@
   }
   .tree-dragging .org-card-zoom:hover { scale: 1; transition-delay: 0ms; }
 }
+/* Lệnh 030: đường về cụ tổ — viền + quầng ánh kim vàng (chỉ màn hình). */
+.org-card.org-card-duong-to {
+  box-shadow: 0 0 0 3px #d4a72c, 0 0 14px 5px rgba(234, 179, 8, 0.5);
+}
+@media (hover: hover) and (pointer: fine) {
+  .org-card-zoom.org-card-duong-to:hover, .org-card-zoom.org-card-duong-to:focus-visible {
+    box-shadow: 0 0 0 3px #d4a72c, 0 0 18px 6px rgba(234, 179, 8, 0.55), 0 18px 40px rgba(60, 30, 5, 0.35);
+  }
+}
+@media print { .org-card.org-card-duong-to { box-shadow: none; } [data-duong-to="true"] { display: none; } }
 .zoom-btn { width: 44px; height: 44px; }
 @media (hover: hover) and (pointer: fine) { .zoom-btn { width: 40px; height: 40px; } }
 

@@ -1,5 +1,6 @@
 import {
   CSV_COLUMNS,
+  OPTIONAL_CSV_COLUMNS,
   CsvColumnKey,
   GioiTinh,
   Member,
@@ -7,6 +8,7 @@ import {
   TrangThai,
   VaiTro,
 } from '../types/genealogy';
+import { normalizeHoTen } from './genealogyRules';
 
 export function parseCSV(content: string): string[][] {
   const rows: string[][] = [];
@@ -49,22 +51,31 @@ export function parseCSV(content: string): string[][] {
   return rows;
 }
 
+/** Lệnh 013: chỉ giữ link bắt đầu bằng https:// (không nhận javascript:, http:...). */
+export function safeLink(value: string): string {
+  const v = (value ?? '').trim();
+  return /^https:\/\/[^\s]+$/i.test(v) ? v : '';
+}
+
 export function parseCSVToMembers(content: string): {
   members: Member[];
   errors: string[];
   /** File có cột id_me (chuẩn 23 cột) hay không — file cũ 22 cột thì false. */
   hasIdMeColumn: boolean;
+  /** Lệnh 013: cột nào trong 3 cột mới (biet_danh, noi_an_tang, link_ban_do) có trong file. */
+  present013Columns?: string[];
 } {
   const rows = parseCSV(content);
   if (rows.length === 0) return { members: [], errors: ['File CSV trống.'], hasIdMeColumn: false };
   const header = rows[0].map((h) => h.trim());
   // Chuẩn mới 23 cột; file cũ 22 cột thiếu id_me vẫn nhập được (mẹ mặc định trống).
-  const required = (CSV_COLUMNS as unknown as string[]).filter((col) => col !== 'id_me');
+  const optional = OPTIONAL_CSV_COLUMNS as unknown as string[];
+  const required = (CSV_COLUMNS as unknown as string[]).filter((col) => !optional.includes(col));
   const missing = required.filter((col) => !header.includes(col));
   if (missing.length > 0) {
     return {
       members: [],
-      errors: [`File CSV thiếu các cột bắt buộc (chuẩn 23 cột; file cũ 22 cột thiếu id_me vẫn nhập được): ${missing.join(', ')}.`],
+      errors: [`File CSV thiếu các cột bắt buộc (chuẩn 26 cột; file cũ 22–23 cột vẫn nhập được): ${missing.join(', ')}.`],
       hasIdMeColumn: header.includes('id_me'),
     };
   }
@@ -99,10 +110,12 @@ export function parseCSVToMembers(content: string): {
           : 'Nu'
         : 'Nam';
     const trangThaiRaw = get('trang_thai');
-    const trang_thai: TrangThai = trangThaiRaw === 'da_mat' ? 'da_mat' : 'con_song';
+    // Khóa liên động: có ngày giỗ thì đã mất.
+    const trang_thai: TrangThai =
+      trangThaiRaw === 'da_mat' || get('ngay_gio_am').trim() ? 'da_mat' : 'con_song';
     members.push({
       id,
-      ho_ten: get('ho_ten'),
+      ho_ten: normalizeHoTen(get('ho_ten')),
       vai_tro,
       gioi_tinh,
       doi: Math.max(1, parseInt(r[colIdx.doi] ?? '1', 10) || 1),
@@ -124,6 +137,9 @@ export function parseCSVToMembers(content: string): {
       ghi_chu: get('ghi_chu'),
       chua_xac_minh: get('chua_xac_minh') === '1' || get('chua_xac_minh').toLowerCase() === 'true',
       id_me: get('id_me'),
+      biet_danh: colIdx.biet_danh >= 0 ? get('biet_danh') : '',
+      noi_an_tang: colIdx.noi_an_tang >= 0 ? get('noi_an_tang') : '',
+      link_ban_do: colIdx.link_ban_do >= 0 ? safeLink(get('link_ban_do')) : '',
       // CSV 23 cột không mang trạng thái xác nhận cả họ (mục 4) — mặc định
       // 'chua'; khi nhập file, app giữ nguyên trạng thái hiện tại theo ID.
       xac_nhan: 'chua',
@@ -132,7 +148,12 @@ export function parseCSVToMembers(content: string): {
       version: 1,
     });
   }
-  return { members, errors, hasIdMeColumn: header.includes('id_me') };
+  return {
+    members,
+    errors,
+    hasIdMeColumn: header.includes('id_me'),
+    present013Columns: ['biet_danh', 'noi_an_tang', 'link_ban_do'].filter((c) => header.includes(c)),
+  };
 }
 
 /** Parse the bundled CSV into members (used by the store to seed the app). */
@@ -158,7 +179,13 @@ function csvCell(value: string | number | boolean | null | undefined): string {
 export function exportCSV(members: Member[], pendingRequests: PendingRequest[]): string {
   const header = CSV_COLUMNS.join(',');
   const rows = members.map((m) => {
-    const line = CSV_COLUMNS.map((col) => csvCell(m[col as keyof Member] as string | number | boolean));
+    const line = CSV_COLUMNS.map((col) =>
+      csvCell(
+        col === 'ho_ten'
+          ? normalizeHoTen(m.ho_ten)
+          : (m[col as keyof Member] as string | number | boolean),
+      ),
+    );
     return line.join(',');
   });
   const pending = pendingRequests
@@ -171,7 +198,7 @@ export function exportCSV(members: Member[], pendingRequests: PendingRequest[]):
       };
       const base = [
         r.target_id ?? '',
-        get('ho_ten'),
+        normalizeHoTen(get('ho_ten')),
         get('vai_tro'),
         get('gioi_tinh'),
         get('doi'),
@@ -193,6 +220,9 @@ export function exportCSV(members: Member[], pendingRequests: PendingRequest[]):
         get('ghi_chu'),
         get('chua_xac_minh'),
         get('id_me'),
+        get('biet_danh'),
+        get('noi_an_tang'),
+        get('link_ban_do'),
       ];
       const pendingLine = base.map((v) => csvEscape(v)).join(',');
       return `#PENDING|$|${r.type}|${r.target_id ?? ''}|${r.by}|${r.ts}|${pendingLine}`;
@@ -252,10 +282,13 @@ export function parseExportFile(content: string): {
       'ghi_chu',
       'chua_xac_minh',
       'id_me',
+      'biet_danh',
+      'noi_an_tang',
+      'link_ban_do',
     ];
     cols.forEach((col, idx) => {
       const v = r[idx] ?? '';
-      if (v !== '') changes[col] = { old: null, new: v };
+      if (v !== '') changes[col] = { old: null, new: col === 'ho_ten' ? normalizeHoTen(v) : v };
     });
     pending.push({
       req_id: reqId,
@@ -273,11 +306,17 @@ export function parseExportFile(content: string): {
   return { members, pending, errors };
 }
 
-/** Serialize members to the 23-column CSV (UTF-8 BOM for Excel). */
+/** Serialize members to the 26-column CSV (UTF-8 BOM for Excel). */
 export function serializeMembersCsv(members: Member[]): string {
   const header = CSV_COLUMNS.join(',');
   const rows = members.map((m) => {
-    const line = CSV_COLUMNS.map((col) => csvCell(m[col as keyof Member] as string | number | boolean));
+    const line = CSV_COLUMNS.map((col) =>
+      csvCell(
+        col === 'ho_ten'
+          ? normalizeHoTen(m.ho_ten)
+          : (m[col as keyof Member] as string | number | boolean),
+      ),
+    );
     return line.join(',');
   });
   return '\uFEFF' + [header, ...rows].join('\n');
@@ -289,8 +328,21 @@ export function serializeBackupJson(members: Member[], requests: PendingRequest[
     {
       version: 1,
       exportedAt: new Date().toISOString(),
-      members,
-      requests,
+      members: members.map((m) => ({ ...m, ho_ten: normalizeHoTen(m.ho_ten) })),
+      requests: requests.map((r) =>
+        r.changes?.ho_ten
+          ? {
+              ...r,
+              changes: {
+                ...r.changes,
+                ho_ten: {
+                  old: r.changes.ho_ten.old == null ? r.changes.ho_ten.old : normalizeHoTen(r.changes.ho_ten.old),
+                  new: r.changes.ho_ten.new == null ? r.changes.ho_ten.new : normalizeHoTen(r.changes.ho_ten.new),
+                },
+              },
+            }
+          : r,
+      ),
     },
     null,
     2,
@@ -309,8 +361,28 @@ export function parseBackupJson(text: string): {
   if (!data || !Array.isArray(data.members)) {
     throw new Error('File JSON không đúng định dạng sao lưu gia phả.');
   }
-  const members = data.members as Member[];
-  const requests = Array.isArray(data.requests) ? (data.requests as PendingRequest[]) : [];
+  const members = (data.members as Member[]).map((m) => ({
+    ...m,
+    ho_ten: normalizeHoTen(m.ho_ten),
+    ...(String(m.ngay_gio_am || '').trim() && m.trang_thai !== 'da_mat'
+      ? { trang_thai: 'da_mat' as TrangThai }
+      : {}),
+  }));
+  const requests = (Array.isArray(data.requests) ? (data.requests as PendingRequest[]) : []).map(
+    (r) =>
+      r.changes?.ho_ten
+        ? {
+            ...r,
+            changes: {
+              ...r.changes,
+              ho_ten: {
+                old: r.changes.ho_ten.old == null ? r.changes.ho_ten.old : normalizeHoTen(r.changes.ho_ten.old),
+                new: r.changes.ho_ten.new == null ? r.changes.ho_ten.new : normalizeHoTen(r.changes.ho_ten.new),
+              },
+            },
+          }
+        : r,
+  );
   return { members, requests };
 }
 

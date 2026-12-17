@@ -13,6 +13,18 @@ export const POSTER_MM = { w: 2400, h: 1200, pxPerMm: 4 } as const;
 // Vùng cấm đo theo ảnh nền print-frame.webp 2880×1440px = khổ 2400×1200mm
 // (1,2px/mm): viền hoa văn ~15mm; cột câu đối trái/phải ~110mm; rồng+cuộn
 // thư chiếm tới y~265mm (đáy hoa văn cuộn thư) nên vùng cây bắt đầu 265.
+// Lệnh 032: bản -Ocach dùng khung Gemini đã in sẵn tiêu đề và câu đối
+// (chữ câu đối đo trên ảnh: trái x 85-165mm, phải x 2260-2340mm, tới y ~475mm).
+// Bật bằng VITE_KHUNG_IN_CO_SAN_CHU=1 thì vùng cây chừa rộng hơn để ô và
+// nhãn Đời không đè lên chữ in sẵn. Không bật thì giữ nguyên số đo khung 017.
+function docCoKhungCoSanChu(): boolean {
+  let v: unknown;
+  try { v = import.meta.env.VITE_KHUNG_IN_CO_SAN_CHU; } catch { v = undefined; }
+  if (v == null) v = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.VITE_KHUNG_IN_CO_SAN_CHU;
+  const t = String(v ?? '').trim().toLowerCase();
+  return t === '1' || t === 'true';
+}
+export const KHUNG_IN_CO_SAN_CHU = docCoKhungCoSanChu();
 export const POSTER_ZONES = {
   border: 15,
   coupletLeft: 110,
@@ -33,6 +45,21 @@ export const POSTER_COUPLET_ZONE = {
   leftCx: 74, rightCx: 2326, maxTextW: 62,
   leftTextX0: 42, leftTextX1: 106, rightTextX0: 2294, rightTextX1: 2358,
 } as const;
+// Khung Gemini mới 16/12/2026 (4096×2048): rồng+chiếu thư tới y ~255mm,
+// câu đối + triện trái x ~70-126mm, phải x ~2274-2330mm, đáy y ~370mm.
+// Ô, line và nhãn Đời không vào hai ô chữ này (đã cộng ~3mm hở mỗi phía).
+export const POSTER_KHUNG_GEMINI_CAM = [
+  { x0: 67, x1: 129, y0: 0, y1: 373 },
+  { x0: 2271, x1: 2333, y0: 0, y1: 373 },
+] as const;
+/** Tâm x nhãn Đời: thường ở giữa làn trái; khung Gemini mà nhãn còn ở tầm chữ
+ *  câu đối in sẵn thì dời sang ngay phải chữ (lệnh 032). */
+export function genLabelCx(cy: number): number {
+  const lane = POSTER_ZONES.coupletLeft + POSTER_ZONES.labelLane / 2;
+  if (!KHUNG_IN_CO_SAN_CHU) return lane;
+  const cam = POSTER_KHUNG_GEMINI_CAM[0];
+  return cy - GEN_LABEL.h / 2 < cam.y1 ? cam.x1 + GEN_LABEL.w / 2 : lane;
+}
 export const treeZone = () => ({
   x: POSTER_ZONES.coupletLeft + POSTER_ZONES.labelLane,
   y: POSTER_ZONES.titleH,
@@ -63,16 +90,40 @@ export interface PosterLayoutOptions {
   earlyNameLines?: number;
   /** Khối dọc cao hơn mức này (mm) thì chia 2 cột (bước 3.4). */
   blockSplitHeightMm?: number;
+  /** Lệnh 023 "ô dọc sang ô ngang": tên in một dòng (ô ngang).
+   *  'early' = đời 1–4; 'all' = mọi đời (ô chuẩn đời 5+ rộng theo tên dài nhất).
+   *  Bộ chọn phương án chỉ dùng khi vẫn vừa khổ, không thì giữ ô cũ. */
+  oneLineNames?: 'early' | 'all';
+  /** Lệnh 023: phóng chữ mọi đời (≥1) khi họ ít người, cây còn thừa khổ. */
+  textScale?: number;
+  /** Anh Hán 16/12: ô ngang đời 1–4, tận dụng bề ngang phóng chữ riêng
+   *  4 đời đầu (≥1). Khoảng cách dòng giữ nguyên (lineHeightMm) nên
+   *  chiều cao ô không đổi so với ô ngang cỡ chữ thường. */
+  earlyTextScale?: number;
 }
 
 // Giữ chiều cao chữ hoa như Be Vietnam Pro: cỡ em nhân capHeight(BeVN)/capHeight(font).
 // Barlow cap 0,70em, BeVN 0,74em -> nhân 0,74/0,70 (tên đời 5+: 5,6 -> 5,92mm; phụ 4,2 -> 4,44mm).
 export const fontScale = (o?: PosterLayoutOptions) =>
   POSTER_FONTS.bevn.capHeightEm / POSTER_FONTS[o?.font ?? 'bevn'].capHeightEm;
-export const fontMainMm = (doi: number, o?: PosterLayoutOptions) =>
-  (doi <= 2 ? 15 : doi <= 4 ? 10 : (o?.mainFont5 ?? 5.6)) * fontScale(o);
-export const fontSubMm = (doi: number, o?: PosterLayoutOptions) =>
-  (doi <= 2 ? 9 : doi <= 4 ? 6 : (o?.subFont5 ?? 4.2)) * fontScale(o);
+/** Lệnh 023: phóng chữ theo textScale; đời trên vốn chữ to nên phóng ít hơn
+ *  (đời 1–2 tối đa 1,2 lần, đời 3–4 tối đa 1,5 lần) để các đời cân nhau. */
+const textGrow = (doi: number, o?: PosterLayoutOptions) => {
+  const t = o?.textScale ?? 1;
+  const base = doi <= 2 ? Math.min(t, 1.2) : doi <= 4 ? Math.min(t, 1.5) : t;
+  return doi <= 4 ? base * (o?.earlyTextScale ?? 1) : base;
+};
+// Lệnh 028 (mang từ -Ocach 015 lần 3 sửa 2, anh Hán đã duyệt): cỡ chữ các đời
+// gần đều. Đời 1–2 chỉ lớn hơn đời 5+ khoảng 1/3, đời 3–4 khoảng 1/6 (trước
+// là 15/10mm, gấp 2,7 lần) nên hàng đời trên thấp lại, 385 người vừa 120×240.
+export const fontMainMm = (doi: number, o?: PosterLayoutOptions) => {
+  const base = o?.mainFont5 ?? 5.6;
+  return (doi <= 2 ? base * 4 / 3 : doi <= 4 ? base * 7 / 6 : base) * fontScale(o) * textGrow(doi, o);
+};
+export const fontSubMm = (doi: number, o?: PosterLayoutOptions) => {
+  const base = o?.subFont5 ?? 4.2;
+  return (doi <= 2 ? base * 5 / 4 : doi <= 4 ? base * 9 / 8 : base) * fontScale(o) * textGrow(doi, o);
+};
 // Cỡ chữ tối thiểu (mm chiều cao em) theo lệnh 011 bước 4. Không vẽ nhỏ hơn
 // (trừ phương án D truyền qua PosterLayoutOptions).
 export const FONT_MM = {
@@ -109,23 +160,66 @@ export const isStandaloneDau = (m: Member) =>
   m.vai_tro === 'vo_dau' && !String(m.id_chong || '').trim() && Boolean(String(m.id_bo || '').trim());
 const isMain = (m: Member) => m.vai_tro !== 'vo_dau' || isStandaloneDau(m);
 
-/** Dòng năm gọn cho bản in: "1892–1970" / "1892–" / "1892" (không "Sinh:"). */
-export function posterLifeText(m: Member): string {
-  const yearOf = (v: string) => String(v || '').match(/\b(1[6-9]\d{2}|20\d{2})\b/)?.[1] ?? '';
-  const yB = yearOf(m.nam_sinh);
-  const yM = yearOf(m.ngay_mat);
-  if (yB && yM) return `${yB}–${yM}`;
-  if (yB) return m.trang_thai === 'da_mat' ? `${yB}–` : yB;
-  return yM;
+const yearOf = (v: string) => String(v || '').match(/\b(1[6-9]\d{2}|20\d{2})\b/)?.[1] ?? '';
+/** Lệnh 028 (anh 15/12: "Bản in cũng chỉ năm"): chỉ in năm mất, không in ngày/tháng.
+ *  Ngày mất âm lịch đã ở pill ngày giỗ. */
+function deathText(v: string): string {
+  return yearOf(String(v || '').trim());
 }
+/** Lệnh 028: chỉ dùng để ĐO bề rộng ô, giữ đúng khổ ô đã chốt (trước 028 ô rộng
+ *  theo ngày mất đủ "19/8/1903"). Nếu đo theo năm thì ô hẹp lại, tên xuống dòng
+ *  nhiều hơn và cây cao vượt khổ. Không in chuỗi này. */
+function deathTextDo(v: string): string {
+  const t = String(v || '').trim();
+  let m = t.match(/(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(1[6-9]\d{2}|20\d{2})/);
+  if (m) return `${Number(m[1])}/${Number(m[2])}/${m[3]}`;
+  m = t.match(/(1[6-9]\d{2}|20\d{2})-(\d{1,2})-(\d{1,2})/);
+  if (m) return `${Number(m[3])}/${Number(m[2])}/${m[1]}`;
+  return yearOf(t);
+}
+/** Ngày giỗ âm "24/01" (2 chữ số ngày/tháng), rỗng nếu không rõ. */
+export function posterGioText(v: string): string {
+  const m = String(v || '').match(/(\d{1,2})\s*[/.-]\s*(\d{1,2})/);
+  if (!m) return '';
+  const d = Number(m[1]), mo = Number(m[2]);
+  if (!d || !mo || d > 30 || mo > 12) return '';
+  return `${String(d).padStart(2, '0')}/${String(mo).padStart(2, '0')}`;
+}
+
+/**
+ * Dòng ngày tháng trên bản in:
+ * "1868 – 1903" (năm sinh – năm mất; lệnh 028: ngày mất đủ cũng chỉ in năm),
+ * "1975 –" (còn sống / chưa rõ năm mất), "– 1903" (thiếu năm sinh).
+ * Không có năm nào: ngày giỗ âm "24/01". Không có gì: rỗng, không ghi "?".
+ */
+export function posterLifeParts(m: Member, deDo = false): string[] {
+  const yB = yearOf(m.nam_sinh);
+  const dM = deDo ? deathTextDo(m.ngay_mat) : deathText(m.ngay_mat);
+  if (yB && dM) return [`${yB} –`, dM];
+  if (yB) return [`${yB} –`];
+  if (dM) return [`– ${dM}`];
+  const gio = m.trang_thai === 'con_song' ? '' : posterGioText(m.ngay_gio_am);
+  return gio ? [gio] : [];
+}
+export function posterLifeText(m: Member, deDo = false): string {
+  const p = posterLifeParts(m, deDo);
+  return p.length === 2 ? `${p[0]} ${p[1]}` : (p[0] ?? '');
+}
+const isMartyr = (m: Member) => /LIỆT\s*S[ỸĨ]/i.test(String(m.ghi_chu || '').normalize('NFC').toUpperCase());
+/** Dòng nhà chồng của con gái ("Lấy chồng bên nhà ông …"), lấy nguyên văn. */
+const husbandNote = (m: Member) =>
+  m.vai_tro === 'con_gai' ? String(m.thong_tin_chong || '').trim() : '';
 
 export interface PosterTextLine {
   text: string;
   fontMm: number;
-  kind: 'main' | 'wife' | 'life' | 'placeholder';
+  kind: 'main' | 'wife' | 'life' | 'placeholder' | 'note' | 'martyr';
   memberId: string;
   /** Khoảng trống thêm phía trên dòng này (mm), vd ngăn cách vợ / người trong khối. */
   gapBeforeMm: number;
+  /** Chiều cao dòng (mm). Mặc định fontMm × 1,25; đời 1–4 phóng chữ
+   *  (earlyTextScale) thì giữ bằng cỡ thường để ô không cao thêm. */
+  lineHeightMm?: number;
 }
 
 /** Các dòng chữ trong ô một người chính (+ vợ), tên xuống dòng theo từ. */
@@ -142,19 +236,32 @@ export function personTextLines(m: Member, wives: Member[], innerW: number, o?: 
     for (const t of wrapWords(m.ho_ten.toUpperCase(), fm, innerW, o))
       lines.push({ text: t, fontMm: fm, kind: 'main', memberId: m.id, gapBeforeMm: 0 });
   }
-  const life = posterLifeText(m);
-  if (life) lines.push({ text: life, fontMm: fs, kind: 'life', memberId: m.id, gapBeforeMm: 0.5 });
+  // Ngày tháng: một dòng nếu vừa ô, không thì xuống dòng sau dấu "–".
+  const pushLife = (p: Member) => {
+    const whole = posterLifeText(p);
+    if (!whole) return;
+    const parts = textWidthMm(whole, fs, o) <= innerW + 0.01 ? [whole] : posterLifeParts(p);
+    parts.forEach((t, i) =>
+      lines.push({ text: t, fontMm: fs, kind: 'life', memberId: p.id, gapBeforeMm: i === 0 ? 0.5 : 0 }));
+  };
+  pushLife(m);
+  if (isMartyr(m)) lines.push({ text: 'LIỆT SỸ', fontMm: fs, kind: 'martyr', memberId: m.id, gapBeforeMm: 0.5 });
+  const note = husbandNote(m);
+  if (note)
+    wrapWords(note.toUpperCase(), fs, innerW, o).forEach((t, i) =>
+      lines.push({ text: t, fontMm: fs, kind: 'note', memberId: m.id, gapBeforeMm: i === 0 ? 0.5 : 0 }));
   for (const wife of wives) {
     wrapWords(wife.ho_ten.toUpperCase(), fs, innerW, o).forEach((t, i) =>
       lines.push({ text: t, fontMm: fs, kind: 'wife', memberId: wife.id, gapBeforeMm: i === 0 ? 1.5 : 0 }));
-    const wl = posterLifeText(wife);
-    if (wl) lines.push({ text: wl, fontMm: fs, kind: 'life', memberId: wife.id, gapBeforeMm: 0.5 });
+    pushLife(wife);
   }
+  const early = m.doi <= 4 ? (o?.earlyTextScale ?? 1) : 1;
+  if (early !== 1) for (const l of lines) l.lineHeightMm = (l.fontMm * 1.25) / early;
   return lines;
 }
 
 const linesHeightMm = (lines: PosterTextLine[]) =>
-  4 + lines.reduce((s, l) => s + l.fontMm * 1.25 + l.gapBeforeMm, 0); // đệm trên/dưới 2+2
+  4 + lines.reduce((s, l) => s + (l.lineHeightMm ?? l.fontMm * 1.25) + l.gapBeforeMm, 0); // đệm trên/dưới 2+2
 
 export function buildPosterTree(members: Member[]) {
   const main = members.filter(isMain);
@@ -189,14 +296,16 @@ export function longestStdWord(members: Member[], o?: PosterLayoutOptions) {
     const w = textWidthMm(t, f, o);
     if (w > mm) { mm = w; word = t; }
   };
+  const pieces = (t: string) => (o?.oneLineNames === 'all' ? [t.toUpperCase()] : t.toUpperCase().split(/\s+/));
   for (const m of members) {
     if (m.doi < 5) continue;
     if (m.vai_tro !== 'vo_dau' || isStandaloneDau(m))
-      for (const w of m.ho_ten.toUpperCase().split(/\s+/)) consider(w, fontMainMm(5, o));
+      for (const w of pieces(m.ho_ten)) consider(w, fontMainMm(5, o));
     if (m.vai_tro === 'vo_dau')
-      for (const w of m.ho_ten.toUpperCase().split(/\s+/)) consider(w, fontSubMm(5, o));
-    const life = posterLifeText(m);
-    if (life) consider(life, fontSubMm(5, o));
+      for (const w of pieces(m.ho_ten)) consider(w, fontSubMm(5, o));
+    for (const part of o?.oneLineNames === 'all' ? [posterLifeText(m, true)] : posterLifeParts(m, true)) if (part) consider(part, fontSubMm(5, o)); // 028: đo như cũ
+    for (const w of husbandNote(m).toUpperCase().split(/\s+/)) if (w) consider(w, fontSubMm(5, o));
+    if (isMartyr(m)) consider('LIỆT SỸ', fontSubMm(5, o));
   }
   return { word, mm };
 }
@@ -216,12 +325,15 @@ export function boxWidthMm(m: Member, wives: Member[], stdW: number, o?: PosterL
   // Tên chính tối đa 3 dòng (đời 1–2 tối đa 2 dòng cho cân đối), tên vợ tối đa 2 dòng.
   let inner = Math.max(
     longestWord(m.ho_ten, fm),
-    textWidthMm(m.ho_ten.toUpperCase(), fm, o) / (m.doi <= 2 ? 2 : (o?.earlyNameLines ?? 3)),
-    textWidthMm(posterLifeText(m), fs, o),
+    textWidthMm(m.ho_ten.toUpperCase(), fm, o) / (o?.oneLineNames ? 1 : m.doi <= 2 ? 2 : (o?.earlyNameLines ?? 3)),
+    textWidthMm(posterLifeText(m, true), fs, o), // 028: đo như cũ
   );
   if (isStandaloneDau(m)) inner = Math.max(inner, longestWord('- CHƯA RÕ CHỒNG', fm));
+  if (isMartyr(m)) inner = Math.max(inner, textWidthMm('LIỆT SỸ', fs, o));
+  const note = husbandNote(m).toUpperCase();
+  if (note) inner = Math.max(inner, longestWord(note, fs), textWidthMm(note, fs, o) / (o?.oneLineNames ? 1 : 2));
   for (const wife of wives)
-    inner = Math.max(inner, longestWord(wife.ho_ten, fs), textWidthMm(wife.ho_ten.toUpperCase(), fs, o) / 2, textWidthMm(posterLifeText(wife), fs, o));
+    inner = Math.max(inner, longestWord(wife.ho_ten, fs), textWidthMm(wife.ho_ten.toUpperCase(), fs, o) / (o?.oneLineNames ? 1 : 2), textWidthMm(posterLifeText(wife, true), fs, o));
   return Math.ceil((inner + 2 * (o?.padMm ?? PAD_MM)) * 2) / 2;
 }
 
@@ -285,7 +397,31 @@ export interface PosterLine {
 }
 export interface PosterBand { doi: number; foldRow: number; y: number; h: number }
 /** Vòng nhãn "Đời N" (bán kính 9mm) — toạ độ dùng chung vẽ + script kiểm. */
-export interface PosterLabel { doi: number; cx: number; cy: number; r: number }
+/** Nhãn đời ô ngang một dòng "ĐỜI N" (lệnh 023): rộng w, cao h, tâm (cx,cy).
+ *  r = w/2 giữ cho script kiểm cũ đo khoảng hở với câu đối. */
+export interface PosterLabel { doi: number; cx: number; cy: number; r: number; w: number; h: number }
+/** Kích thước nhãn đời ô ngang (mm), dùng chung bản in và phả đồ. */
+export const GEN_LABEL = { w: 18, h: 9, fontMm: 4.6, radiusMm: 2 } as const;
+
+/** Nhãn đời (hình chữ nhật) có chạm ô hay đoạn line nào không. */
+export function genLabelHits(
+  cx: number, cy: number,
+  boxes: { x: number; y: number; w: number; h: number }[],
+  segs: { x1: number; y1: number; x2: number; y2: number }[],
+): { box: number; line: number } {
+  const x0 = cx - GEN_LABEL.w / 2, x1 = cx + GEN_LABEL.w / 2;
+  const y0 = cy - GEN_LABEL.h / 2, y1 = cy + GEN_LABEL.h / 2;
+  const box = boxes.filter((b) => b.x < x1 - 0.01 && b.x + b.w > x0 + 0.01 && b.y < y1 - 0.01 && b.y + b.h > y0 + 0.01).length;
+  const line = segs.filter((sg) => {
+    const n = Math.max(2, Math.ceil(Math.hypot(sg.x2 - sg.x1, sg.y2 - sg.y1) / 0.5));
+    for (let i = 0; i <= n; i++) {
+      const px = sg.x1 + ((sg.x2 - sg.x1) * i) / n, py = sg.y1 + ((sg.y2 - sg.y1) * i) / n;
+      if (px > x0 - 0.5 && px < x1 + 0.5 && py > y0 - 0.5 && py < y1 + 0.5) return true;
+    }
+    return false;
+  }).length;
+  return { box, line };
+}
 /**
  * Huy hiệu số đời trên đầu mỗi khung phả đồ trực quan (bổ sung 012):
  * tròn đỏ đường kính 5mm, chỉ ghi số đời; tâm cách mép trái khung 2,5mm,
@@ -694,36 +830,27 @@ function layoutOnce(members: Member[], o: PosterLayoutOptions): PosterLayout {
       (b) => b.y < oy + slot.y + slot.h && b.y + b.h > oy + slot.y,
     ).length;
   }
-  // Nhãn đời: làn 20mm giữa câu đối trái và vùng cây; đời 1–2 câu đối thực
-  // tế rộng hơn 110mm nên nhãn dời sát vùng cây (x=185mm). Vòng nhãn không
-  // được chồng ô/line (nhận xét CL lần 3 mục 2): chồng thì dời lên trên dải,
-  // vào khoảng trống dưới tiêu đề / khe line phía trên, quét từng 1mm.
-  const LABEL_R = 9;
-  const laneCx = POSTER_ZONES.coupletLeft + POSTER_ZONES.labelLane / 2;
-  const segDist = (cx: number, cy: number, s: PosterLine['segments'][number]) => {
-    const dx = s.x2 - s.x1, dy = s.y2 - s.y1;
-    const t = Math.max(0, Math.min(1, ((cx - s.x1) * dx + (cy - s.y1) * dy) / ((dx * dx + dy * dy) || 1)));
-    return Math.hypot(cx - (s.x1 + t * dx), cy - (s.y1 + t * dy));
+  // Nhãn đời (lệnh 023): ô ngang một dòng "ĐỜI N", mọi đời cùng một cột
+  // giữa làn 20mm (câu đối trái – vùng cây), tâm dọc theo dải đời. Chạm
+  // ô/line thì dời lên từng 1mm như trước (nhận xét CL lần 3 mục 2).
+  const allSegs = lines.flatMap((ln) => ln.segments);
+  const labelFree = (cx: number, cy: number) => {
+    const h = genLabelHits(cx, cy, boxes, allSegs);
+    return h.box === 0 && h.line === 0;
   };
-  const labelFree = (cx: number, cy: number) =>
-    !boxes.some((b) => {
-      const nx = Math.max(b.x, Math.min(cx, b.x + b.w));
-      const ny = Math.max(b.y, Math.min(cy, b.y + b.h));
-      return Math.hypot(cx - nx, cy - ny) < LABEL_R - 0.01;
-    }) && !lines.some((ln) => ln.segments.some((s) => segDist(cx, cy, s) < LABEL_R - 0.01));
   const labels: PosterLabel[] = slots
     .filter((s) => s.foldRow === 0)
     .map((s) => {
       const bandY = s.y + oy;
-      const cx = s.doi <= 2 ? 185 : laneCx;
       let cy = bandY + Math.min(s.h, 44) / 2;
+      let cx = genLabelCx(cy);
       if (!labelFree(cx, cy)) {
-        const floor = Math.max(POSTER_ZONES.titleH - LABEL_R - 2, bandY - 60);
-        for (let y = bandY - LABEL_R - 1; y >= floor; y -= 1) {
-          if (labelFree(cx, y)) { cy = y; break; }
+        const floor = Math.max(POSTER_ZONES.titleH - GEN_LABEL.h / 2 - 2, bandY - 60);
+        for (let y = bandY - GEN_LABEL.h / 2 - 1; y >= floor; y -= 1) {
+          if (labelFree(genLabelCx(y), y)) { cy = y; cx = genLabelCx(y); break; }
         }
       }
-      return { doi: s.doi, cx, cy, r: LABEL_R };
+      return { doi: s.doi, cx, cy, r: GEN_LABEL.w / 2, w: GEN_LABEL.w, h: GEN_LABEL.h };
     });
 
   const decidingDoi = Object.entries(occupiedByDoi)
@@ -913,4 +1040,55 @@ export function measurePoster(members: Member[], o: PosterLayoutOptions = {}): P
     longestWord: layout.longestWord, font: layout.font,
     alternatives, chosenKey,
   };
+}
+
+/** Lệnh 023 "cân đối, giữa khung": họ ít người thì cây chỉ chiếm giữa khổ,
+ *  chữ nhỏ. Phóng chữ đều mọi đời (tối đa 2,5 lần) tới khi vừa sát khổ. */
+export function growText<O extends PosterLayoutOptions>(
+  members: Member[], o: O, layout: (m: Member[], o: O) => { fits: boolean },
+): O {
+  if (!layout(members, { ...o, textScale: 1.05 }).fits) return o;
+  let lo = 1.05, hi = 2.5;
+  if (layout(members, { ...o, textScale: hi }).fits) return { ...o, textScale: hi };
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) / 2;
+    if (layout(members, { ...o, textScale: mid }).fits) lo = mid; else hi = mid;
+  }
+  return { ...o, textScale: Math.floor(lo * 100) / 100 };
+}
+
+const boxesOverlap = (boxes: PosterBox[]) => {
+  for (let i = 0; i < boxes.length; i++)
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i], b = boxes[j];
+      if (a.x < b.x + b.w - 0.01 && b.x < a.x + a.w - 0.01 &&
+          a.y < b.y + b.h - 0.01 && b.y < a.y + a.h - 0.01) return true;
+    }
+  return false;
+};
+
+/** Chọn phương án phả đồ: ưu tiên ô ngang (tên một dòng); họ đông thì
+ *  ô ngang đời 1–4 + phóng chữ 4 đời đầu (earlyTextScale, chiều cao ô
+ *  giữ nguyên), thử font hẹp dần tới khi vừa khổ. Không vừa thì giữ
+ *  phương án cũ đầu tiên vừa (mục 5.3). Null nếu không phương án nào vừa. */
+export function posterChosenOptions(members: Member[]): PosterLayoutOptions | null {
+  const m = measurePoster(members);
+  const row = m.alternatives.find((a) => a.key === m.chosenKey);
+  if (!row) return null;
+  const base: PosterLayoutOptions = {
+    font: row.font, foldDoi: row.foldDoi, lineGapMm: row.foldDoi ? 20 : undefined,
+  };
+  for (const v of ['all', 'early'] as const) {
+    if (layoutPoster(members, { ...base, oneLineNames: v }).fits)
+      return { ...growText(members, { ...base, oneLineNames: v }, layoutPoster), stretch: true };
+  }
+  // Anh Hán 16/12: ô ngang đời 1–4, chữ 4 đời đầu to lên, cao ô không đổi.
+  for (const font of ['cond', 'semi'] as const) {
+    for (const earlyTextScale of [1.35, 1.3, 1.25, 1.2, 1.15, 1.1, 1]) {
+      const o: PosterLayoutOptions = { font, oneLineNames: 'early', earlyTextScale };
+      const l = layoutPoster(members, o);
+      if (l.fits && !boxesOverlap(l.boxes)) return { ...o, stretch: true };
+    }
+  }
+  return { ...base, stretch: true };
 }

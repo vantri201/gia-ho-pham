@@ -18,7 +18,7 @@
 //                         RLS chặn anon nên nhắc giỗ phải đọc bằng khóa này)
 //   CRON_SECRET           (tùy chọn; máy chủ triển khai tự gửi kèm Authorization khi có)
 
-import { upcomingAnniversaries } from './_lunar';
+import { upcomingAnniversaries } from './_lunar.js'; // lệnh 027: ESM trên Vercel cần đuôi .js
 
 interface MemberRow {
   id: string;
@@ -34,7 +34,8 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-export default async function handler(req: Request): Promise<Response> {
+// Lệnh 027: Vercel chạy hàm theo tên phương thức (cron gọi GET); default export trả Response bị bỏ qua.
+export async function GET(req: Request): Promise<Response> {
   // Cron máy chủ gửi Authorization: Bearer <CRON_SECRET> nếu đã đặt biến này.
   const cronSecret = process.env.CRON_SECRET;
   if (cronSecret) {

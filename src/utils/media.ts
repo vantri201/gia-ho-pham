@@ -83,13 +83,19 @@ function extForBlob(blob: Blob, fallback: string): string {
  */
 export async function uploadMediaFile(
   memberId: string,
-  kind: 'avatar' | 'photo' | 'audio',
+  kind: 'avatar' | 'photo' | 'audio' | 'mo',
   blob: Blob,
 ): Promise<string> {
   if (!supabase) throw new Error('Chưa nối Supabase nên chưa tải được file.');
   const ext = extForBlob(blob, kind === 'audio' ? 'webm' : 'jpg');
   const fileName = `${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-  const path = kind === 'avatar' ? `avatars/${memberId}/${fileName}` : `${memberId}/${fileName}`;
+  // Lệnh 013: ảnh mộ nằm dưới mo/ — policy cho Thành viên tải vào thư mục này.
+  const path =
+    kind === 'avatar'
+      ? `avatars/${memberId}/${fileName}`
+      : kind === 'mo'
+        ? `mo/${memberId}/${fileName}`
+        : `${memberId}/${fileName}`;
   const { error } = await supabase.storage.from(MEDIA_BUCKET).upload(path, blob, {
     contentType: blob.type || (kind === 'audio' ? 'audio/webm' : 'image/jpeg'),
     cacheControl: '31536000',
@@ -98,11 +104,30 @@ export async function uploadMediaFile(
   if (error) {
     throw new Error(
       `Không tải được file lên kho lưu trữ: ${error.message}. ` +
-        'Nếu là lần đầu dùng bản Nâng cấp, Admin cần chạy migration tạo bucket gia-pha-media trước.',
+        'Nếu là lần đầu tải ảnh, Admin cần chạy lại supabase/schema.sql để tạo kho ảnh gia-pha-media.',
     );
   }
   // Bucket riêng tư: lưu đường dẫn file vào DB, hiển thị bằng link ký.
   return path;
+}
+
+/** Lệnh 013: ảnh mộ nén tới ≤ 200KB (thử giảm cỡ/chất lượng dần). */
+export const GRAVE_PHOTO_MAX_BYTES = 200 * 1024;
+export async function compressGravePhoto(file: File): Promise<Blob> {
+  const tries: [number, number][] = [
+    [1280, 0.8],
+    [1024, 0.72],
+    [900, 0.65],
+    [720, 0.6],
+    [600, 0.5],
+  ];
+  let last: Blob | null = null;
+  for (const [size, q] of tries) {
+    last = await compressImage(file, size, q);
+    if (last.size <= GRAVE_PHOTO_MAX_BYTES) return last;
+  }
+  if (last && last.size <= GRAVE_PHOTO_MAX_BYTES * 1.5) return last;
+  throw new Error('Ảnh quá lớn, không nén xuống 200KB được. Hãy chụp lại hoặc chọn ảnh khác.');
 }
 
 /** Lấy đường dẫn trong bucket từ URL công khai/link ký/đường dẫn thuần. */

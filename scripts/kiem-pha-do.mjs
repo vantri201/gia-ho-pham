@@ -50,9 +50,9 @@ const row = m.alternatives.find((a) => a.key === m.chosenKey);
 for (const a of m.alternatives)
   console.log(`  ${a.key} (${a.label}): ngang ${a.needWcm.toFixed(1)}/${a.haveWcm.toFixed(1)}cm, cao ${a.needHcm.toFixed(1)}/${a.haveHcm.toFixed(1)}cm, ô chuẩn ${a.stdBoxW5}mm — ${a.fits ? 'VỪA' : 'KHÔNG VỪA'}`);
 if (!row) { console.log('KHÔNG CÓ PHƯƠNG ÁN VỪA — không kiểm được bản vẽ'); process.exit(1); }
-const opts = { font: row.font, foldDoi: row.foldDoi, lineGapMm: row.foldDoi ? 20 : undefined, stretch: true };
+const opts = PL.posterChosenOptions(members) ?? { font: row.font, foldDoi: row.foldDoi, lineGapMm: row.foldDoi ? 20 : undefined, stretch: true };
 const L = PL.layoutPoster(members, opts);
-console.log(`Phương án: ${row.key} (${row.label}); font=${L.font}; needW=${(L.needW/10).toFixed(1)}cm/${(L.haveW/10).toFixed(1)}cm; needH=${(L.needH/10).toFixed(1)}cm/${(L.haveH/10).toFixed(1)}cm; khe ngang=${L.gapMm.toFixed(2)}mm; khe line=${L.lineGapMm.toFixed(2)}mm`);
+console.log(`Phương án: ${row.key} (${row.label}); opts=${JSON.stringify(opts)}; font=${L.font}; needW=${(L.needW/10).toFixed(1)}cm/${(L.haveW/10).toFixed(1)}cm; needH=${(L.needH/10).toFixed(1)}cm/${(L.haveH/10).toFixed(1)}cm; khe ngang=${L.gapMm.toFixed(2)}mm; khe line=${L.lineGapMm.toFixed(2)}mm`);
 
 let allPass = true;
 const check = (name, ok, detail) => { console.log(`${ok ? 'ĐẠT' : 'KHÔNG ĐẠT'} — ${name}: ${detail}`); if (!ok) allPass = false; };
@@ -179,7 +179,7 @@ for (const b of L.boxes) {
     if (line.kind === 'main' || line.kind === 'placeholder') minMain = Math.min(minMain, line.fontMm / scale);
     else minSub = Math.min(minSub, line.fontMm / scale);
     if (PL.textWidthMm(line.text, line.fontMm, opts) > innerW + 0.01) textOverflow++;
-    h += line.fontMm * 1.25 + line.gapBeforeMm;
+    h += (line.lineHeightMm ?? line.fontMm * 1.25) + line.gapBeforeMm;
   }
   h += (b.persons.length - 1) * 2;
   if (h > b.h + 0.01) heightOverflow++;
@@ -190,26 +190,40 @@ check('Cỡ chữ nhỏ nhất >= tối thiểu (thang BeVN: tên 5,6 / phụ 4,
 check('Không dòng chữ rộng hơn ô; chiều cao chữ không vượt ô',
   textOverflow === 0 && heightOverflow === 0, `tràn rộng ${textOverflow} dòng, tràn cao ${heightOverflow} ô`);
 
-// Vòng nhãn đời (r=9mm) không chồng ô/line (nhận xét CL lần 3 mục 2).
 const segDist = (cx, cy, s) => {
   const dx = s.x2 - s.x1, dy = s.y2 - s.y1;
   const t = Math.max(0, Math.min(1, ((cx - s.x1) * dx + (cy - s.y1) * dy) / ((dx * dx + dy * dy) || 1)));
   return Math.hypot(cx - (s.x1 + t * dx), cy - (s.y1 + t * dy));
 };
+// Nhãn đời ô ngang (lệnh 023): hình chữ nhật w×h quanh (cx,cy).
+const labelRect = (lb) => ({ x0: lb.cx - lb.w / 2, x1: lb.cx + lb.w / 2, y0: lb.cy - lb.h / 2, y1: lb.cy + lb.h / 2 });
+const rectHitsBox = (r, b) => b.x < r.x1 - 0.01 && b.x + b.w > r.x0 + 0.01 && b.y < r.y1 - 0.01 && b.y + b.h > r.y0 + 0.01;
+const rectHitsSeg = (r, s) => {
+  // Đoạn trục ngang/dọc hay chéo: cắt Liang–Barsky với hình nới 0,5mm.
+  const x0 = r.x0 - 0.5, x1 = r.x1 + 0.5, y0 = r.y0 - 0.5, y1 = r.y1 + 0.5;
+  let t0 = 0, t1 = 1;
+  const dx = s.x2 - s.x1, dy = s.y2 - s.y1;
+  for (const [p, q] of [[-dx, s.x1 - x0], [dx, x1 - s.x1], [-dy, s.y1 - y0], [dy, y1 - s.y1]]) {
+    if (p === 0) { if (q < 0) return false; continue; }
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+  }
+  return true;
+};
 let labelBoxHit = 0, labelLineHit = 0;
 const labelDetail = [];
 for (const lb of L.labels) {
-  const bh = L.boxes.filter((b) => {
-    const nx = Math.max(b.x, Math.min(lb.cx, b.x + b.w));
-    const ny = Math.max(b.y, Math.min(lb.cy, b.y + b.h));
-    return Math.hypot(lb.cx - nx, lb.cy - ny) < lb.r - 0.01;
-  }).length;
-  const lh = segs.filter((s) => segDist(lb.cx, lb.cy, s) < lb.r - 0.01).length;
+  const r = labelRect(lb);
+  const bh = L.boxes.filter((b) => rectHitsBox(r, b)).length;
+  const lh = segs.filter((s) => rectHitsSeg(r, s)).length;
   labelBoxHit += bh; labelLineHit += lh;
   labelDetail.push(`Đời ${lb.doi} (${lb.cx},${lb.cy.toFixed(0)}): ô ${bh}, line ${lh}`);
 }
-check('Vòng nhãn đời không chồng ô/line', labelBoxHit === 0 && labelLineHit === 0,
+check('Nhãn đời ô ngang không chồng ô/line', labelBoxHit === 0 && labelLineHit === 0,
   labelDetail.join('; '));
+check('Nhãn đời cùng một cột (khung Gemini: cột cạnh chữ câu đối in sẵn ở tầm chữ), ô ngang (rộng > cao)',
+  L.labels.every((lb) => lb.cx === PL.genLabelCx(lb.cy)) && L.labels.every((lb) => lb.w > lb.h),
+  `cột x: ${[...new Set(L.labels.map((lb) => lb.cx))].join(', ')}`);
 
 // Khoảng hở bus với mép ô ≥6mm (nhận xét CL 012 lần 2 mục 3): bus cách
 // đáy khối/ô phía trên chồng khoảng ngang của bus, và cách nóc hàng con.
@@ -317,8 +331,13 @@ check('Khoảng hở bus với mép ô trên/dưới ≥6mm', busClearBad === 0,
   }
   const root = L.boxes.filter((b) => b.doi === Math.min(...L.boxes.map((b) => b.doi)));
   const rootOff = root.length === 1 ? root[0].x + root[0].w / 2 - zoneCx : Infinity;
-  check('Cụ Tổ giữa vùng cây, tâm hàng đời 1–2 lệch ≤1mm, đời 3 lệch ≤50mm, đời 4+ lệch ≤35mm',
-    Math.abs(rootOff) <= 1 && centers.every((c) => Math.abs(c.off) <= (c.d <= 2 ? 1 : c.d === 3 ? 50 : 35)),
+  // Dòng năm ("1868 – 1903", lệnh 028 chỉ in năm), LIỆT SỸ, nhà chồng làm ô rộng hơn
+  // nên lệch tâm theo nhánh cũng lớn theo: mức đời 3+ = max(mức cũ, 22% bề ngang cây)
+  // (cùng cách kiểm với bản đã chốt cho họ dùng).
+  const treeW = Math.max(...L.boxes.map((b) => b.x + b.w)) - Math.min(...L.boxes.map((b) => b.x));
+  const tol3 = Math.max(50, 0.22 * treeW), tol4 = Math.max(35, 0.22 * treeW);
+  check(`Cụ Tổ giữa vùng cây, tâm hàng đời 1–2 lệch ≤1mm, đời 3 lệch ≤${tol3.toFixed(0)}mm, đời 4+ lệch ≤${tol4.toFixed(0)}mm (22% bề ngang cây)`,
+    Math.abs(rootOff) <= 1 && centers.every((c) => Math.abs(c.off) <= (c.d <= 2 ? 1 : c.d === 3 ? tol3 : tol4)),
     `Cụ Tổ lệch ${rootOff.toFixed(2)}mm; ${centers.map((c) => `đời ${c.d} ${c.off >= 0 ? '+' : ''}${c.off.toFixed(1)}mm`).join('; ')} (tâm vùng cây ${zoneCx}mm)`);
 }
 
@@ -337,7 +356,22 @@ check('Khoảng hở bus với mép ô trên/dưới ≥6mm', busClearBad === 0,
     && TZ.line1Y - size / 2 >= TZ.y0 && TZ.line2Y + size / 2 <= TZ.y1;
   check('Tiêu đề nằm trong ô giấy cuộn thư (x 1110-1310, y 125-195mm)', titleOk,
     `cỡ ${size}mm, dòng 1 rộng ${w1.toFixed(1)}mm (x ${((TZ.x0 + TZ.x1) / 2 - w1 / 2).toFixed(1)}-${((TZ.x0 + TZ.x1) / 2 + w1 / 2).toFixed(1)}), dòng 2 rộng ${w2.toFixed(1)}mm, tâm y ${TZ.line1Y}/${TZ.line2Y}mm`);
-  const minLabelGap = Math.min(...L.labels.map((lb) => lb.cx - lb.r - CZ.leftTextX1));
+  // Lệnh 032: khung Gemini mới có chữ câu đối in sẵn tới y 373mm (x tới 126mm);
+  // nhãn ở tầm đó đo hở tới mép chữ in sẵn, nhãn thấp hơn đo như cũ.
+  const GEM = PL.KHUNG_IN_CO_SAN_CHU ? PL.POSTER_KHUNG_GEMINI_CAM[0] : null;
+  const minLabelGap = Math.min(...L.labels.map((lb) => lb.cx - lb.w / 2
+    - (GEM && lb.cy - lb.h / 2 < GEM.y1 ? GEM.x1 - 3 : CZ.leftTextX1)));
+  if (PL.KHUNG_IN_CO_SAN_CHU) {
+    const segsG = L.lines.flatMap((ln) => ln.segments);
+    const inCam = (x0, y0, x1, y1) => PL.POSTER_KHUNG_GEMINI_CAM.some((c) => x0 < c.x1 && x1 > c.x0 && y0 < c.y1 && y1 > c.y0);
+    const boxIn = L.boxes.filter((b) => inCam(b.x, b.y, b.x + b.w, b.y + b.h)).length;
+    const lineIn = segsG.filter((g) => inCam(Math.min(g.x1, g.x2), Math.min(g.y1, g.y2), Math.max(g.x1, g.x2) + 0.01, Math.max(g.y1, g.y2) + 0.01)).length;
+    const labelIn = L.labels.filter((lb) => inCam(lb.cx - lb.w / 2, lb.cy - lb.h / 2, lb.cx + lb.w / 2, lb.cy + lb.h / 2)).length;
+    const labelHit = L.labels.filter((lb) => { const h = PL.genLabelHits(lb.cx, lb.cy, L.boxes, segsG); return h.box + h.line > 0; }).length;
+    check('Khung Gemini: ô, line, nhãn Đời không đè chữ câu đối in sẵn; nhãn không chạm ô/line',
+      boxIn === 0 && lineIn === 0 && labelIn === 0 && labelHit === 0,
+      `ô đè ${boxIn}, đoạn line đè ${lineIn}, nhãn đè ${labelIn}, nhãn chạm ô/line ${labelHit}; vùng chữ trái x 67-129, phải x 2271-2333, y 0-373mm`);
+  }
   const minDoi = Math.min(...L.boxes.map((b) => b.doi));
   const rootTop = Math.min(...L.boxes.filter((b) => b.doi === minDoi).map((b) => b.y));
   check('Nhãn Đời cách mép chữ câu đối trái ≥3mm; ô Cụ Tổ top ≥265mm',

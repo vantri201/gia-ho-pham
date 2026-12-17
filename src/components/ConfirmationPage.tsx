@@ -3,6 +3,7 @@ import { ArrowLeft, Check, Pencil, Search, ShieldCheck, X } from 'lucide-react';
 import type { Member, PendingRequest } from '../types/genealogy';
 import { VAI_TRO_LABELS, XAC_NHAN_LABELS } from '../types/genealogy';
 import { branchMembers, confirmerLabel, untickNote } from '../utils/confirmation';
+import { chiNam } from '../utils/genealogyRules';
 import { XAC_NHAN_NOT_ACTIVATED_MSG } from '../hooks/useGenealogyStore';
 
 interface Props {
@@ -224,18 +225,9 @@ export function ConfirmationPage({
                   </span>
                 </div>
                 <dl className="mt-2 grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-1 text-xs">
-                  <div><dt className="text-stone-500 inline">Năm sinh: </dt><dd className="inline font-medium">{m.nam_sinh || '—'}</dd></div>
-                  <div><dt className="text-stone-500 inline">Ngày mất: </dt><dd className="inline font-medium">{m.ngay_mat || '—'}</dd></div>
+                  <div><dt className="text-stone-500 inline">Năm sinh: </dt><dd className="inline font-medium">{chiNam(m.nam_sinh) || '—'}</dd></div>
+                  <div><dt className="text-stone-500 inline">Năm mất: </dt><dd className="inline font-medium">{chiNam(m.ngay_mat) || '—'}</dd></div>
                   <div><dt className="text-stone-500 inline">Ngày giỗ: </dt><dd className="inline font-medium">{m.ngay_gio_am ? `${m.ngay_gio_am} ÂL` : '—'}</dd></div>
-                  {m.nghe_nghiep && (
-                    <div><dt className="text-stone-500 inline">Nghề nghiệp: </dt><dd className="inline font-medium">{m.nghe_nghiep}</dd></div>
-                  )}
-                  {(m.hoc_vi || m.hoc_ham) && (
-                    <div><dt className="text-stone-500 inline">Học vị/hàm: </dt><dd className="inline font-medium">{[m.hoc_vi, m.hoc_ham].filter(Boolean).join(' / ')}</dd></div>
-                  )}
-                  {m.giai_thuong && (
-                    <div><dt className="text-stone-500 inline">Giải thưởng: </dt><dd className="inline font-medium">{m.giai_thuong}</dd></div>
-                  )}
                 </dl>
                 {m.ghi_chu && <p className="mt-1.5 text-xs text-stone-600">Ghi chú: {m.ghi_chu}</p>}
                 {(who || untick || pendingCount > 0) && (

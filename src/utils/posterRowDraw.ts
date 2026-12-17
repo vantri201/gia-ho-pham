@@ -6,7 +6,7 @@ import type { Member } from '../types/genealogy';
 import { POSTER_MM } from './posterLayout';
 import { ROW_GAPS, type RowLayout } from './posterRowLayout';
 import { POSTER_FONTS } from './posterFonts';
-import { drawPosterTitle, type PosterTextSettings } from './posterDraw';
+import { drawGenLabel, drawPosterTitle, type PosterTextSettings } from './posterDraw';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Ctx = any;
@@ -63,7 +63,7 @@ export function drawRowPoster(
       return box.textLines.filter((l) => ids.has(l.memberId));
     });
     const natural = personLines.map(
-      (lines) => 4 + lines.reduce((s, l) => s + l.fontMm * 1.25 + l.gapBeforeMm, 0),
+      (lines) => 4 + lines.reduce((s, l) => s + (l.lineHeightMm ?? l.fontMm * 1.25) + l.gapBeforeMm, 0),
     );
     const naturalTotal = natural.reduce((a, b) => a + b, 0) + (box.persons.length - 1) * 2;
     const slotScale = box.kind === 'block' && naturalTotal > 0 ? box.h / naturalTotal : 1;
@@ -79,8 +79,8 @@ export function drawRowPoster(
       });
     }
     if (box.kind === 'block') {
-      ctx.strokeStyle = '#d6d3d1';
-      ctx.lineWidth = 0.35;
+      ctx.strokeStyle = '#b8ab98';
+      ctx.lineWidth = 0.4;
       for (let i = 1; i < slotTops.length; i++) {
         const y = slotTops[i] - 1 * slotScale;
         ctx.beginPath();
@@ -94,21 +94,21 @@ export function drawRowPoster(
     // Chữ căn giữa chiều cao ô (ô cùng hàng cao bằng nhau); khối cột dọc
     // chia chiều cao theo nội dung từng người, chữ căn giữa phần của mình.
     const drawLines = (lines: typeof box.textLines, top: number, slotH: number) => {
-      const totalH = lines.reduce((sum, l) => sum + l.fontMm * 1.25 + l.gapBeforeMm, 0);
+      const totalH = lines.reduce((sum, l) => sum + (l.lineHeightMm ?? l.fontMm * 1.25) + l.gapBeforeMm, 0);
       let cursor = top + Math.max(2, (slotH - totalH) / 2);
       for (const line of lines) {
         cursor += line.gapBeforeMm;
         const person = byId.get(line.memberId);
         const color =
-          line.kind === 'placeholder' ? '#e60000'
-          : line.kind === 'wife' ? '#1c1917'
+          line.kind === 'placeholder' || line.kind === 'martyr' ? '#e60000'
+          : line.kind === 'wife' || line.kind === 'note' ? '#1c1917'
           : person?.vai_tro === 'con_gai' ? '#0000cc'
           : line.kind === 'life' && person?.vai_tro === 'vo_dau' ? '#1c1917'
           : '#e60000';
         mmFont(fontSpec.weight, line.fontMm);
         ctx.fillStyle = color;
         ctx.fillText(line.text, box.x + box.w / 2, cursor + line.fontMm * fontSpec.capHeightEm + line.fontMm * 0.12);
-        cursor += line.fontMm * 1.25;
+        cursor += (line.lineHeightMm ?? line.fontMm * 1.25);
       }
     };
     if (box.kind === 'block') {
@@ -119,20 +119,10 @@ export function drawRowPoster(
     ctx.textAlign = 'left';
   }
 
-  // Nhãn đời 2 dòng ở làn trái (toạ độ layout đã tránh chồng ô/line).
-  ctx.textAlign = 'center';
-  for (const label of layout.labels) {
-    ctx.fillStyle = '#b91c1c';
-    ctx.beginPath();
-    ctx.arc(label.cx, label.cy, label.r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    mmFont(700, 4.2, 'Be Vietnam Pro');
-    ctx.fillText('ĐỜI', label.cx, label.cy - 0.5);
-    mmFont(800, 7, 'Be Vietnam Pro');
-    ctx.fillText(String(label.doi), label.cx, label.cy + 6.5);
-  }
+  // Nhãn đời ô ngang một dòng ở làn trái (toạ độ layout đã tránh chồng ô/line).
+  for (const label of layout.labels) drawGenLabel(ctx, label);
   ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
 
   // Chân trang trong khung, phía trên viền hoa văn.
   mmFont(600, 5.5, 'Be Vietnam Pro');

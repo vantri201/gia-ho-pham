@@ -47,8 +47,16 @@ const headers = rows[0];
 const errors = [];
 const warnings = [];
 
-if (headers.length !== EXPECTED_HEADERS.length || headers.some((h, i) => h !== EXPECTED_HEADERS[i])) {
-  errors.push(`Header CSV không khớp 23 cột chuẩn.`);
+// Lệnh 013: chấp nhận 23 cột (mẫu cũ) hoặc 26 cột (thêm biet_danh, noi_an_tang, link_ban_do).
+const EXTRA_013 = ['biet_danh', 'noi_an_tang', 'link_ban_do'];
+const headerOk =
+  headers.length >= EXPECTED_HEADERS.length &&
+  EXPECTED_HEADERS.every((h, i) => headers[i] === h) &&
+  (headers.length === EXPECTED_HEADERS.length ||
+    (headers.length === EXPECTED_HEADERS.length + EXTRA_013.length &&
+      EXTRA_013.every((h, i) => headers[EXPECTED_HEADERS.length + i] === h)));
+if (!headerOk) {
+  errors.push(`Header CSV không khớp 23 cột chuẩn (hoặc 26 cột có biet_danh, noi_an_tang, link_ban_do).`);
 }
 
 const members = rows.slice(1).map((r, idx) => {

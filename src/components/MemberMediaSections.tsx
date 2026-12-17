@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Member, MemberMedia, MemberStory, UserRole } from '../types/genealogy';
+import { CHO_XOA_THONG_BAO, isChoXoa } from '../utils/moPhan';
 
 interface Props {
   member: Member;
@@ -25,6 +26,8 @@ interface Props {
   onAddPhotos: (memberId: string, files: File[], caption: string) => Promise<void>;
   onUpdateCaption: (mediaId: string, caption: string) => Promise<void>;
   onDeleteMedia: (item: MemberMedia) => Promise<void>;
+  /** Lệnh 031: nút xóa ở góc ảnh đại diện — Admin xóa ngay, Thành viên gửi đề xuất. */
+  onXoaAnh?: (item: MemberMedia) => Promise<void>;
   onSaveStory: (params: {
     id?: string;
     memberId: string;
@@ -53,9 +56,9 @@ export function MemberMediaSections(props: Props) {
     if (!isAdmin) return null;
     return (
       <div className="rounded-xl border border-dashed border-amber-400 bg-amber-50 p-3 text-xs text-amber-900">
-        Bản Nâng cấp (ảnh đại diện, kho ảnh, ký ức &amp; lời kể, nhắc giỗ) chưa kích hoạt trên
-        Supabase. Admin chạy file <span className="font-mono">supabase/migration-2026-12-11-nang-cap.sql</span>{' '}
-        trong SQL Editor rồi tải lại trang là dùng được.
+        Ảnh đại diện, kho ảnh, ký ức &amp; lời kể chưa bật trên Supabase. Admin chạy lại file{' '}
+        <span className="font-mono">supabase/schema.sql</span> trong SQL Editor rồi tải lại trang là
+        dùng được.
       </div>
     );
   }
@@ -78,6 +81,7 @@ function PhotoSection({
   photos,
   onUploadAvatar,
   onRemoveAvatar,
+  onXoaAnh,
   onAddPhotos,
   onUpdateCaption,
   onDeleteMedia,
@@ -107,14 +111,45 @@ function PhotoSection({
       </h3>
 
       {avatar && (
-        <button
-          type="button"
-          onClick={() => setLightbox(avatar)}
-          className="mb-3 block rounded-xl overflow-hidden border border-stone-200 cursor-pointer"
-          title="Bấm để xem ảnh lớn"
-        >
-          <img src={avatar.url} alt={member.ho_ten} className="w-28 h-28 object-cover" />
-        </button>
+        <div className="mb-3 relative w-28">
+          <button
+            type="button"
+            onClick={() => setLightbox(avatar)}
+            className="block rounded-xl overflow-hidden border border-stone-200 cursor-pointer"
+            title="Bấm để xem ảnh lớn"
+          >
+            <img src={avatar.url} alt={member.ho_ten} className="w-28 h-28 object-cover" />
+          </button>
+          {isChoXoa(avatar) ? (
+            <div className="absolute inset-x-0 bottom-0 rounded-b-xl bg-amber-500/95 text-amber-950 text-[11px] font-bold px-1 py-0.5 text-center" data-cho-xoa="true">
+              Chờ Admin duyệt xóa
+            </div>
+          ) : null}
+          {/* Lệnh 031: thùng rác góc trên phải (Admin xóa ngay; Thành viên gửi đề xuất). */}
+          {canEditAvatar && (onXoaAnh || isAdmin) && (!isChoXoa(avatar) || isAdmin) ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                const ok = window.confirm(
+                  isAdmin
+                    ? isChoXoa(avatar)
+                      ? 'Duyệt xóa ảnh đại diện này?'
+                      : 'Xóa ảnh đại diện của người này?'
+                    : 'Gửi đề xuất xóa ảnh đại diện? Admin duyệt xong mới tải ảnh mới được. Muốn đổi ảnh thì bấm "Đổi ảnh đại diện", không cần chờ duyệt.',
+                );
+                if (!ok) return;
+                void run(() => (onXoaAnh ? onXoaAnh(avatar) : onRemoveAvatar(member.id)));
+              }}
+              className="absolute top-1 right-1 w-9 h-9 flex items-center justify-center rounded-full bg-white/95 border border-rose-200 text-rose-700 shadow cursor-pointer disabled:opacity-50"
+              aria-label={isAdmin ? 'Xóa ảnh đại diện' : 'Đề xuất xóa ảnh đại diện'}
+              title={isAdmin ? 'Xóa ảnh đại diện' : 'Đề xuất xóa ảnh đại diện (chờ Admin duyệt)'}
+              data-nut-xoa-anh="true"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          ) : null}
+        </div>
       )}
 
       {canEditAvatar && (
@@ -133,25 +168,17 @@ function PhotoSection({
           <button
             type="button"
             disabled={busy}
-            onClick={() => avatarInputRef.current?.click()}
+            onClick={() => {
+              if (avatar && isChoXoa(avatar)) {
+                showToast(CHO_XOA_THONG_BAO, 'info');
+                return;
+              }
+              avatarInputRef.current?.click();
+            }}
             className="px-3 py-1.5 rounded-lg bg-red-800 hover:bg-red-900 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
           >
             <ImagePlus className="w-3.5 h-3.5" /> {avatar ? 'Đổi ảnh đại diện' : 'Tải ảnh đại diện'}
           </button>
-          {avatar && isAdmin && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                if (window.confirm('Gỡ ảnh đại diện của người này?')) {
-                  void run(() => onRemoveAvatar(member.id));
-                }
-              }}
-              className="px-3 py-1.5 rounded-lg border border-stone-300 hover:bg-stone-50 disabled:opacity-50 text-xs font-bold cursor-pointer"
-            >
-              Gỡ ảnh đại diện
-            </button>
-          )}
         </div>
       )}
 

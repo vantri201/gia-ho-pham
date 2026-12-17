@@ -3,16 +3,21 @@
 // vị trí nhóm con gần dưới cha nhất (PAVA có ràng buộc), line mỗi nhà một
 // tầng ngang riêng trong khe đời, màu đỏ/xanh xen kẽ. Dùng lại đo font thật,
 // vùng cấm và nội dung ô của lệnh 011 (posterLayout/posterFonts).
+// Anh Hán 16/12 (học bố trí line bản Vr5 họ gửi xác nhận): đời 5+ anh chị
+// em kề nhau chung một khung, vạch dọc đỏ chia từng người thành cột riêng
+// (khe anh em 0mm), line thả xuống đúng tâm từng cột, bus ngang ngắn lại;
+// đời 1–4 ô ngang vẫn tách ô như cũ. Phả đồ trực quan (posterLayout) giữ
+// nguyên, không đổi theo Vr5.
 import type { Member } from '../types/genealogy';
 import {
   POSTER_ZONES, POSTER_TITLE_ZONE, POSTER_COUPLET_ZONE, PAD_MM, boxHeightMm, boxWidthMm, buildPosterTree,
   fontMainMm, fontSubMm, isStandaloneDau, personTextLines, stdBoxWidth5,
-  textWidthMm, treeZone,
+  textWidthMm, treeZone, GEN_LABEL, genLabelHits, genLabelCx, KHUNG_IN_CO_SAN_CHU, POSTER_KHUNG_GEMINI_CAM, growText,
   type PosterBox, type PosterLabel, type PosterLayoutOptions, type PosterTextLine,
 } from './posterLayout';
 import { POSTER_FONTS, type PosterFontKey } from './posterFonts';
 
-export { textWidthMm, POSTER_ZONES, POSTER_TITLE_ZONE, POSTER_COUPLET_ZONE };
+export { textWidthMm, POSTER_ZONES, POSTER_TITLE_ZONE, POSTER_COUPLET_ZONE, KHUNG_IN_CO_SAN_CHU, POSTER_KHUNG_GEMINI_CAM, genLabelHits, genLabelCx, growText };
 
 export interface RowLayoutOptions extends PosterLayoutOptions {
   /** Phương án 4 bước 5: gom anh em liền nhau không con ở hàng không vừa. */
@@ -28,10 +33,16 @@ export interface RowLayoutOptions extends PosterLayoutOptions {
 }
 
 export const ROW_GAPS = {
-  sibling: 3, // giữa anh em cùng nhà
+  sibling: 3, // giữa anh em cùng nhà đời 1–4 (ô ngang tách ô)
   house: 6, // giữa hai nhà khác nhau
-  tierStep: 3, // tầng line cách tầng
-  tierMargin: 6, // tầng đầu/cuối cách hàng trên/dưới
+  // Anh Hán 16/12 17:24 (ảnh Vr5): bus ngang gom phía dưới khe, đoạn dọc
+  // phía con ngắn cho line gọn; 17:39 anh phản hồi các đường ngang sát
+  // nhau quá nên nới bước tầng 5mm, 17:54 anh chọn giãn thêm nữa nên
+  // bước tầng 7mm, tầng thấp nhất cách nóc ô con 5mm — vẫn gom dưới
+  // khe, phần thừa dồn lên đoạn dọc phía bố mẹ.
+  tierStep: 7, // tầng line cách tầng (thoáng, không dính khi in)
+  tierMargin: 6, // tầng cao nhất cách đáy hàng bố mẹ tối thiểu
+  tierMarginBottom: 5, // tầng thấp nhất cách nóc hàng con
   // Nhận xét CL 012 mục 0b: đầu mút cách line nhà khác ≥3mm nên khoảng
   // cách đoạn dọc / đầu đường ngang cùng tầng lấy 3,2mm (lệnh 012 gốc ≥2).
   verticalSep: 3.2, // hai đoạn dọc chồng khoảng cao
@@ -39,13 +50,18 @@ export const ROW_GAPS = {
   lineWidth: 0.9,
 } as const;
 
-// Đỏ/xanh xen kẽ giữa hai nhà kề; hai sắc trong mỗi họ màu để chỗ cắt của
-// hai nhà cùng họ màu (cách nhau 2 nhà) vẫn khác màu. Nhận xét CL 012
-// mục 0b: sắc thứ hai đổi cho phân biệt rõ khi in (đỏ tím / xanh ngọc /
-// nâu cam), sắc thứ nhất giữ nguyên.
+/** Khe giữa anh em cùng nhà theo đời: đời 5+ chung khung chia cột (Vr5)
+ *  nên 0mm — viền đỏ hai ô kề trùng nhau thành vạch dọc chia từng người;
+ *  đời 1–4 ô ngang giữ khe 3mm. */
+export const rowSiblingGapMm = (doi: number) => (doi >= 5 ? 0 : ROW_GAPS.sibling);
+
+// Đỏ/xanh lá xen kẽ giữa hai nhà kề, sắc thuần như Vr5 (anh Hán 16/12).
+// Hai sắc trong mỗi họ màu để chỗ cắt của hai nhà cùng họ màu (cách nhau
+// 2 nhà) vẫn khác màu khi dữ liệu khác có cắt không tránh được; sắc thứ
+// hai vẫn gần họ màu chính để line nhìn gọn, không loè.
 export const ROW_LINE_COLORS = {
-  red: ['#c62828', '#880e4f'],
-  green: ['#1e7d32', '#00695c'],
+  red: ['#e60000', '#c2185b'],
+  green: ['#009444', '#00838f'],
   mother: ['#ea580c', '#795548'],
 } as const;
 
@@ -207,9 +223,11 @@ function layoutOnce(members: Member[], o: RowLayoutOptions): RowLayout {
   // Nhóm con theo cha, giữ thứ tự hàng; gom khối dọc chỉ khi phương án 4 và
   // hàng đó không vừa nếu mỗi người một ô. Chỉ gom anh em KHÔNG có con.
   const groupedRows: number[] = [];
-  const widthOf = (units: Unit[][], houseGap: number = ROW_GAPS.house) =>
-    units.reduce((s, us) => s + us.reduce((t, u) => t + u.w, 0) + (us.length - 1) * ROW_GAPS.sibling, 0)
-    + Math.max(0, units.length - 1) * houseGap;
+  const widthOf = (units: Unit[][], houseGap: number = ROW_GAPS.house) => {
+    const doi = units.flat()[0]?.doi ?? 1;
+    return units.reduce((s, us) => s + us.reduce((t, u) => t + u.w, 0) + (us.length - 1) * rowSiblingGapMm(doi), 0)
+      + Math.max(0, units.length - 1) * houseGap;
+  };
   const unitGroupsByDoi = new Map<number, Unit[][]>();
   let initialBlockCount = 0;
   let initialBlockPersons = 0;
@@ -304,7 +322,7 @@ function layoutOnce(members: Member[], o: RowLayoutOptions): RowLayout {
     groupsByDoi.set(doi, unitGroups.map((units) => ({
       parentId: units[0].parentId,
       units,
-      w: units.reduce((t, u) => t + u.w, 0) + (units.length - 1) * ROW_GAPS.sibling,
+      w: units.reduce((t, u) => t + u.w, 0) + (units.length - 1) * rowSiblingGapMm(doi),
       idealCx: zone.x + zone.w / 2,
       cx: 0,
       weight: 1,
@@ -338,7 +356,7 @@ function layoutOnce(members: Member[], o: RowLayoutOptions): RowLayout {
       let x = g.cx - g.w / 2;
       for (const u of g.units) {
         u.x = x;
-        x += u.w + ROW_GAPS.sibling;
+        x += u.w + rowSiblingGapMm(doi);
         for (const p of u.persons) unitByPerson.set(p.member.id, u);
       }
     }
@@ -400,7 +418,7 @@ function layoutOnce(members: Member[], o: RowLayoutOptions): RowLayout {
     pava(groups, zone.x, zone.w, houseGapMm);
     for (const g of groups) {
       let x = g.cx - g.w / 2;
-      for (const u of g.units) { u.x = x; x += u.w + ROW_GAPS.sibling; }
+      for (const u of g.units) { u.x = x; x += u.w + rowSiblingGapMm(doi); }
     }
   };
   const totalSqDev = () => {
@@ -711,8 +729,8 @@ function layoutOnce(members: Member[], o: RowLayoutOptions): RowLayout {
   // (2*tierMargin + (tầng-1)*tierStep), phần dư chiều cao chia đều các khe.
   const gapNeed = (doi: number) => {
     const tiers = tiersByGap[doi] ?? 0;
-    return tiers <= 1 ? 2 * ROW_GAPS.tierMargin
-      : 2 * ROW_GAPS.tierMargin + (tiers - 1) * ROW_GAPS.tierStep;
+    return ROW_GAPS.tierMargin + ROW_GAPS.tierMarginBottom
+      + Math.max(0, tiers - 1) * ROW_GAPS.tierStep;
   };
   const gapDois = dois.slice(0, -1);
   const rowsTotalH = dois.reduce((sum, d) => sum + rowH.get(d)!, 0);
@@ -781,12 +799,13 @@ function layoutOnce(members: Member[], o: RowLayoutOptions): RowLayout {
     const top = bandY.get(doi)! + rowH.get(doi)!;
     for (const h of houses) {
       const tiers = tiersByGap[doi];
-      // Điểm 0 nhận xét CL 012: bỏ +extra/2 — tầng đầu cách đáy hàng trên
-      // đúng tierMargin, tầng cuối cách nóc hàng dưới đúng tierMargin.
-      const busY = tiers <= 1
-        ? top + gapH(doi) / 2
-        : top + ROW_GAPS.tierMargin + h.tier * (gapH(doi) - 2 * ROW_GAPS.tierMargin) / (tiers - 1);
       const childTop = bandY.get(doi + 1)!;
+      // Vr5 (anh Hán 16/12 17:24, nới thoáng 17:39 + 17:54): các tầng bus gom
+      // phía dưới khe — tầng cuối cách nóc ô con tierMarginBottom, tầng
+      // trên cách nhau tierStep; đoạn dọc phía con vẫn ngắn, khe thừa
+      // nằm ở đoạn dọc phía bố mẹ. Thứ tự tầng giữ nguyên nên 0 chỗ cắt.
+      const busY = childTop - ROW_GAPS.tierMarginBottom
+        - Math.max(0, tiers - 1 - h.tier) * ROW_GAPS.tierStep;
       lines.push({
         parentId: h.parentMember.id,
         childIds: h.childUnits.map((u) => u.persons[0].member.id),
@@ -817,7 +836,7 @@ function layoutOnce(members: Member[], o: RowLayoutOptions): RowLayout {
           personTops.push(cursor);
           const ls = personTextLines(p.member, p.wives, u.w - 2 * PAD_MM, o);
           textLines.push(...ls);
-          cursor += 4 + ls.reduce((s, l) => s + l.fontMm * 1.25 + l.gapBeforeMm, 0);
+          cursor += 4 + ls.reduce((s, l) => s + (l.lineHeightMm ?? l.fontMm * 1.25) + l.gapBeforeMm, 0);
         });
         boxes.push({
           id: u.persons[0].member.id,
@@ -832,29 +851,21 @@ function layoutOnce(members: Member[], o: RowLayoutOptions): RowLayout {
     }
   }
 
-  // Nhãn đời làn trái, căn giữa hàng; đời 1–2 dời sát vùng cây như 011
-  // (câu đối trái thực tế rộng hơn 110mm). Chồng ô/line thì dời lên.
-  const LABEL_R = 9;
-  const laneCx = POSTER_ZONES.coupletLeft + POSTER_ZONES.labelLane / 2;
-  const segDist = (cx: number, cy: number, s: RowLine['segments'][number]) => {
-    const dx = s.x2 - s.x1, dy = s.y2 - s.y1;
-    const t = Math.max(0, Math.min(1, ((cx - s.x1) * dx + (cy - s.y1) * dy) / ((dx * dx + dy * dy) || 1)));
-    return Math.hypot(cx - (s.x1 + t * dx), cy - (s.y1 + t * dy));
+  // Nhãn đời (lệnh 023): ô ngang một dòng "ĐỜI N", mọi đời cùng một cột
+  // giữa làn trái, căn giữa dải đời. Chạm ô/line thì dời lên.
+  const allSegs = lines.flatMap((ln) => ln.segments);
+  const labelFree = (cx: number, cy: number) => {
+    const h = genLabelHits(cx, cy, boxes, allSegs);
+    return h.box === 0 && h.line === 0;
   };
-  const labelFree = (cx: number, cy: number) =>
-    !boxes.some((b) => {
-      const nx = Math.max(b.x, Math.min(cx, b.x + b.w));
-      const ny = Math.max(b.y, Math.min(cy, b.y + b.h));
-      return Math.hypot(cx - nx, cy - ny) < LABEL_R - 0.01;
-    }) && !lines.some((ln) => ln.segments.some((s) => segDist(cx, cy, s) < LABEL_R - 0.01));
   const labels: PosterLabel[] = bands.map((b) => {
-    const cx = b.doi <= 2 ? 185 : laneCx;
     let cy = b.y + b.h / 2;
+    let cx = genLabelCx(cy);
     if (!labelFree(cx, cy)) {
-      for (let y = b.y - LABEL_R - 1; y >= Math.max(POSTER_ZONES.titleH - LABEL_R - 2, b.y - 60); y -= 1)
-        if (labelFree(cx, y)) { cy = y; break; }
+      for (let y = b.y - GEN_LABEL.h / 2 - 1; y >= Math.max(POSTER_ZONES.titleH - GEN_LABEL.h / 2 - 2, b.y - 60); y -= 1)
+        if (labelFree(genLabelCx(y), y)) { cy = y; cx = genLabelCx(y); break; }
     }
-    return { doi: b.doi, cx, cy, r: LABEL_R };
+    return { doi: b.doi, cx, cy, r: GEN_LABEL.w / 2, w: GEN_LABEL.w, h: GEN_LABEL.h };
   });
 
   const cap = POSTER_FONTS[o.font ?? 'bevn'].capHeightEm;
@@ -933,7 +944,7 @@ const FLOOR_MAIN5 = (3.4 / 0.7) * (0.7 / 0.74);
 const FLOOR_SUB5 = (2.8 / 0.7) * (0.7 / 0.74);
 
 /** Bảng bước 5 lệnh 012: thử theo thứ tự, dừng ở dòng VỪA đầu tiên. */
-export function measureRowPoster(members: Member[]): RowMeasure {
+function measureRowPosterBase(members: Member[]): RowMeasure {
   const rows: RowMeasureRow[] = [];
   const toRow = (key: string, label: string, o: RowLayoutOptions, l: RowLayout): RowMeasureRow => ({
     key, label, font: o.font ?? 'bevn', mainFont5: o.mainFont5, subFont5: o.subFont5,
@@ -959,20 +970,75 @@ export function measureRowPoster(members: Member[]): RowMeasure {
     subFont5: 4.2 + (FLOOR_SUB5 - 4.2) * t,
   });
   const floorLayout = layoutRowPoster(members, at(1));
+  let haChu: { o: RowLayoutOptions; l: RowLayout } | null = null;
   if (floorLayout.fits) {
     for (let i = 0; i < 24; i++) {
       const mid = (lo + hi) / 2;
       const l = layoutRowPoster(members, at(mid));
       if (l.fits) { hi = mid; best = { o: at(mid), l }; } else lo = mid;
     }
-    const chosen = best ?? { o: at(1), l: floorLayout };
-    rows.push(toRow('cond-ha-chu', 'Barlow Condensed, hạ chữ đời 5+ (không dưới sàn cap tên 3,4 / phụ 2,8mm), mỗi người một ô', chosen.o, chosen.l));
-    return { rows, chosenKey: 'cond-ha-chu', chosen: { ...chosen.o, stretch: true } };
+    haChu = best ?? { o: at(1), l: floorLayout };
+    rows.push(toRow('cond-ha-chu', 'Barlow Condensed, hạ chữ đời 5+ (không dưới sàn cap tên 3,4 / phụ 2,8mm), mỗi người một ô', haChu.o, haChu.l));
+  } else {
+    rows.push(toRow('cond-ha-chu', 'Barlow Condensed, hạ chữ tới sàn cap tên 3,4 / phụ 2,8mm, mỗi người một ô', at(1), floorLayout));
   }
-  rows.push(toRow('cond-ha-chu', 'Barlow Condensed, hạ chữ tới sàn cap tên 3,4 / phụ 2,8mm, mỗi người một ô', at(1), floorLayout));
   // Phương án 4: Condensed chữ cao như 011, gom cột dọc ở hàng không vừa.
   const o4: RowLayoutOptions = { font: 'cond', groupLeafRows: true };
   const l4 = layoutRowPoster(members, o4);
   rows.push(toRow('cond-gom', 'Barlow Condensed, chữ cao như 011, gom anh em không con thành cột dọc ở hàng không vừa', o4, l4));
+  // Anh Hán 16/12 (Vr5): chung khung chia cột làm hàng hẹp lại, hạ chữ
+  // cũng vừa — nhưng không đánh đổi cỡ chữ lấy line gọn. Phương án nào
+  // chữ tên đời 5+ to hơn thì chọn; bằng nhau giữ mỗi người một ô.
+  if (l4.fits && (!haChu || l4.minMainCap > haChu.l.minMainCap + 0.01))
+    return { rows, chosenKey: 'cond-gom', chosen: { ...o4, stretch: true } };
+  if (haChu) return { rows, chosenKey: 'cond-ha-chu', chosen: { ...haChu.o, stretch: true } };
   return { rows, chosenKey: l4.fits ? 'cond-gom' : null, chosen: l4.fits ? { ...o4, stretch: true } : null };
+}
+
+/** Lệnh 023 "ô dọc sang ô ngang": sau khi chọn phương án như cũ, thử tên
+ *  một dòng (ô ngang) mọi đời, rồi đời 1–4; vẫn vừa khổ thì dùng, không thì
+ *  giữ ô cũ. Họ đông (vd 381 người) thường chỉ đời 1–4 được ô ngang. */
+export function measureRowPoster(members: Member[]): RowMeasure {
+  const base = measureRowPosterBase(members);
+  if (!base.chosen) return base;
+  const rows = [...base.rows];
+  const { stretch: _s, ...o } = base.chosen;
+  const variants: { key: string; label: string; v: 'all' | 'early' }[] = [
+    { key: '-ngang', label: ', ô ngang mọi đời (tên một dòng)', v: 'all' },
+    { key: '-ngang-dau', label: ', ô ngang đời 1–4 (tên một dòng)', v: 'early' },
+  ];
+  const baseRow = rows.find((r) => r.key === base.chosenKey)!;
+  for (const x of variants) {
+    const ov: RowLayoutOptions = { ...o, oneLineNames: x.v };
+    const l = layoutRowPoster(members, ov);
+    rows.push({
+      ...baseRow, key: base.chosenKey + x.key, label: baseRow.label + x.label,
+      needWcm: l.needW / 10, haveWcm: l.haveW / 10, needHcm: l.needH / 10, haveHcm: l.haveH / 10,
+      fits: l.fits, stdBoxW5: l.stdBoxW5, minMainCap: l.minMainCap, minSubCap: l.minSubCap, crossings: l.crossings,
+    });
+    if (l.fits) {
+      // Chỉ phóng chữ mọi đời khi khổ còn rộng (chưa phải gom cột hay hạ chữ);
+      // họ đông mà phóng thì hàng gom đổi, đời dưới lệch tâm (thử 381 người: 80mm).
+      if (!(ov.groupLeafRows || ov.mainFont5 !== undefined))
+        return { rows, chosenKey: base.chosenKey + x.key, chosen: { ...growText(members, ov, layoutRowPoster), stretch: true } };
+      // Anh Hán 16/12: ô ngang đời 1–4, tận dụng bề ngang phóng chữ riêng
+      // 4 đời đầu, chiều cao ô giữ nguyên (khoảng cách dòng không đổi).
+      // Thử từ lớn xuống, vừa khổ và ô không chồng nhau mới dùng.
+      for (const earlyTextScale of [1.35, 1.3, 1.25, 1.2, 1.15, 1.1]) {
+        const oe: RowLayoutOptions = { ...ov, earlyTextScale };
+        const le = layoutRowPoster(members, oe);
+        if (!le.fits) continue;
+        let overlap = false;
+        for (let i = 0; i < le.boxes.length && !overlap; i++)
+          for (let j = i + 1; j < le.boxes.length; j++) {
+            const a = le.boxes[i], b = le.boxes[j];
+            if (a.x < b.x + b.w - 0.01 && b.x < a.x + a.w - 0.01 &&
+                a.y < b.y + b.h - 0.01 && b.y < a.y + a.h - 0.01) { overlap = true; break; }
+          }
+        if (!overlap) return { rows, chosenKey: base.chosenKey + x.key, chosen: { ...oe, stretch: true } };
+      }
+      return { rows, chosenKey: base.chosenKey + x.key, chosen: { ...ov, stretch: true } };
+    }
+  }
+  return { ...base, rows };
 }
